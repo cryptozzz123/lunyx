@@ -1,0 +1,409 @@
+-- Lunyx Hub / Troll Tower 2 / Official Rayfield Gen2
+-- Troll tab updated and tested on connected place version 509 (2026-12-04).
+setthreadidentity(8)
+local Players=game:GetService('Players')
+local Run=game:GetService('RunService')
+local UIS=game:GetService('UserInputService')
+local TweenService=game:GetService('TweenService')
+local me=Players.LocalPlayer
+assert(game.PlaceId==83312952548612,'Lunyx Hub: this script is for Troll Tower 2.')
+local env=getgenv()
+if env.LunyxHub and env.LunyxHub.Cleanup then env.LunyxHub.Cleanup() end
+if env.VeilTower and env.VeilTower.Cleanup then env.VeilTower.Cleanup() end
+local library=env.__VeilGen2Library
+if not library then
+    library=assert(loadstring(game:HttpGet('https://sirius.menu/gen2')))()
+    env.__VeilGen2Library=library
+end
+local window=library:CreateWindow({name='Lunyx Hub',showName='Lunyx',subtitle='Troll is a pinning tower 2',sidebarLayout=true,configuration={autoSave=false,autoLoad=false}})
+local overview=window:CreateTab({name='Overview'})
+local troll=window:CreateTab({name='Troll'})
+local travel=window:CreateTab({name='Travel'})
+local player=window:CreateTab({name='Player'})
+local settings=window:CreateTab({name='Settings'})
+local themeManager=window:CreateTab({name='Theme Manager'})
+local pink,cyan=Color3.fromRGB(231,94,163),Color3.fromRGB(91,207,224)
+local themes={
+    Grey='default',Blue='cobalt',Red='ember',
+    Black={WindowColor=ColorSequence.new(Color3.fromRGB(14,14,18)),ElementGradient=ColorSequence.new(Color3.fromRGB(30,30,36)),AccentColor=Color3.fromRGB(145,150,169),AccentStroke=Color3.fromRGB(145,150,169),LiveAnimation=false},
+    Yellow={WindowColor=ColorSequence.new(Color3.fromRGB(48,43,24)),ElementGradient=ColorSequence.new(Color3.fromRGB(67,58,34)),AccentColor=Color3.fromRGB(220,185,65),AccentStroke=Color3.fromRGB(220,185,65),LiveAnimation=false},
+    Christmas={WindowColor=ColorSequence.new(Color3.fromRGB(22,64,47),Color3.fromRGB(60,33,40)),ElementGradient=ColorSequence.new(Color3.fromRGB(28,68,50)),AccentColor=Color3.fromRGB(225,82,91),AccentStroke=Color3.fromRGB(225,82,91),TabBackground=ColorSequence.new(Color3.fromRGB(155,46,58)),ElementTransparency=0,LiveAnimation=false},
+    ['Vice City']={WindowColor=ColorSequence.new(Color3.fromRGB(65,35,94),Color3.fromRGB(31,73,102)),ElementGradient=ColorSequence.new(Color3.fromRGB(79,49,109),Color3.fromRGB(45,79,111)),AccentColor=pink,AccentStroke=pink,SliderProgress=ColorSequence.new(pink,cyan),TabBackground=ColorSequence.new(Color3.fromRGB(195,63,136),Color3.fromRGB(125,70,184)),FieldBackground=Color3.fromRGB(49,44,77),ElementTransparency=0,LiveAnimation=false},
+}
+local function applyTheme(value)
+    local name=type(value)=='table' and value[1] or value
+    local theme=themes[name]
+    if not theme or window.unloaded then return end
+    window:ChangeTheme('default')
+    window:ChangeTheme(theme)
+end
+local themeControl=themeManager:CreateDropdown({name='Theme',options={'Black','Red','Blue','Yellow','Grey','Christmas','Vice City'},value='Grey',forgetState=true,callback=applyTheme})
+themeManager:CreateButton({name='Reset Theme',callback=function()
+    themeControl:Set('Grey',true)
+    applyTheme('Grey')
+end})
+local state={alive=true,all=false,pads=false,gudock=false,stairs=false,busy=false,pending=false,apply=false,speed=24,jump=60,fly=false,flySpeed=50,attempts=0,errors=0,cycles=0}
+state.tweenAll=false; state.tweenPads=false; state.tweenGudock=false
+local connections,originals,controls={},{},{}
+local token=0
+local executedAt=os.clock()
+local originalFov=workspace.CurrentCamera and workspace.CurrentCamera.FieldOfView or 70
+local savedPosition
+local function bind(signal,fn) local c=signal:Connect(fn); table.insert(connections,c); return c end
+local function character()
+    local ch=me.Character
+    local h=ch and ch:FindFirstChildOfClass('Humanoid')
+    local root=ch and ch:FindFirstChild('HumanoidRootPart')
+    if h and root and h.Health>0 then return root,h end
+    return nil,nil
+end
+local function notify(text)
+    setthreadidentity(8)
+    if state.alive and not window.unloaded then window:Notify({title='Lunyx Hub',content=text,duration=3}) end
+end
+overview:CreateText({name='Display Name',text=me.DisplayName})
+overview:CreateText({name='Username',text='@'..me.Name})
+overview:CreateText({name='UserID',text=tostring(me.UserId)})
+local timer=overview:CreateText({name='Script Executed Timer',text='00:00:00'})
+local serverPlayers=overview:CreateText({name='Players in Server',text=''})
+local function refreshPlayers()
+    local list=Players:GetPlayers()
+    table.sort(list,function(a,b) return a.DisplayName:lower()<b.DisplayName:lower() end)
+    local lines={}
+    for _,p in ipairs(list) do table.insert(lines,p.DisplayName..'  (@'..p.Name..')'..(p==me and '  [You]' or '')) end
+    serverPlayers:SetTitle('Players in Server ('..#list..')')
+    serverPlayers:Set(table.concat(lines,'\n'))
+end
+refreshPlayers()
+bind(Players.PlayerAdded,refreshPlayers)
+bind(Players.PlayerRemoving,function() task.defer(function() if state.alive then refreshPlayers() end end) end)
+local SKIP={'gamepass','game pass','devproduct','dev product','구매','패스','상점','shop','buy','purchase','donate','기부','vip','kill','킬','즉사','death','사망','lava','용암','instakill','hazard','danger'}
+local function blacklisted(part)
+    local o=part
+    while o and o~=workspace do
+        for _,word in ipairs(SKIP) do if o.Name:lower():find(word,1,true) then return true end end
+        o=o.Parent
+    end
+    return false
+end
+-- Verified against place version 509. Only touch-enabled troll mechanisms are selected.
+local targetCache, cacheTime = {}, -math.huge
+local activeContacts = {}
+local function collectTargets(force)
+    if not force and os.clock()-cacheTime < 2 then return targetCache end
+    local out,seen={},{}
+    local function add(part,kind)
+        if part and part:IsA('BasePart') and not seen[part] and not blacklisted(part)
+            and part:FindFirstChildOfClass('TouchTransmitter') then
+            seen[part]=true
+            table.insert(out,{part=part,kind=kind})
+        end
+    end
+    local function group(o,kind)
+        if o:IsA('BasePart') then add(o,kind) end
+        for _,transmitter in ipairs(o:QueryDescendants('TouchTransmitter')) do
+            add(transmitter.Parent,kind)
+        end
+    end
+    for _,o in ipairs(workspace:GetChildren()) do
+        if o.Name:match('^TrollPart%d*$') then group(o,'pads')
+        elseif o.Name=='TrollStair' then group(o,'stairs')
+        elseif o.Name=='Gudock' then group(o,'gudock') end
+    end
+    targetCache=out; cacheTime=os.clock()
+    return out
+end
+local function enabled() return state.all or state.pads or state.gudock or state.stairs end
+local function tweenEnabled() return state.tweenAll or state.tweenPads or state.tweenGudock end
+local activeTween
+local function cancelTween()
+    if activeTween then activeTween:Cancel(); activeTween=nil end
+end
+local function releaseContacts()
+    for part,root in pairs(activeContacts) do
+        -- Real: 1 = begin, 0 = end. Always release even when a pass is cancelled.
+        pcall(firetouchinterest,root,part,0)
+        activeContacts[part]=nil
+    end
+end
+local function touch(part,pass,once)
+    if not state.alive or token~=pass or (not once and not enabled()) then return false end
+    local root=character()
+    if not root or not part:IsDescendantOf(workspace) or not part.CanTouch then return false end
+    local ok,err=pcall(function()
+        firetouchinterest(root,part,0)
+        Run.Heartbeat:Wait()
+        if token~=pass or not state.alive or character()~=root then return end
+        activeContacts[part]=root
+        firetouchinterest(root,part,1)
+    end)
+    if not ok then
+        state.errors+=1; state.lastError=tostring(err)
+        if activeContacts[part] then pcall(firetouchinterest,root,part,0); activeContacts[part]=nil end
+        return false
+    end
+    return activeContacts[part]~=nil
+end
+local status=troll:CreateText({name='Troll Status',text='Ready; automation off.'})
+local function updateStatus()
+    local counts={pads=0,stairs=0,gudock=0}
+    for _,item in ipairs(collectTargets()) do counts[item.kind]+=1 end
+    setthreadidentity(8)
+    status:Set(string.format('Map v%d | Parts %d | Stairs %d | Gudock %d\n%s | Passes %d | Touch pairs %d | Errors %d%s',
+        game.PlaceVersion,counts.pads,counts.stairs,counts.gudock,
+        state.busy and 'Running' or ((state.pending or enabled() or tweenEnabled()) and 'Waiting' or 'Stopped'),
+        state.cycles,state.attempts,state.errors,state.lastError and ('\n'..state.lastError:sub(1,120)) or ''))
+end
+local function cycle(once)
+    if state.busy or not character() then return false end
+    if type(firetouchinterest)~='function' then
+        state.all=false; state.pads=false; state.gudock=false; state.stairs=false; state.pending=false
+        for _,key in ipairs({'all','pads','gudock','stairs'}) do
+            if controls[key] then controls[key]:Set(false,true) end
+        end
+        notify('firetouchinterest is unavailable in this executor.'); return false
+    end
+    state.busy=true
+    local pass=token
+    local completed=false
+    local ok,err=xpcall(function()
+        local batch={}
+        local function finishBatch()
+            if #batch==0 then return end
+            -- Let server physics see the begin before releasing the contact.
+            task.wait(.12)
+            for _,part in ipairs(batch) do
+                local root=activeContacts[part]
+                if root then
+                    local released,reason=pcall(firetouchinterest,root,part,0)
+                    activeContacts[part]=nil
+                    if released then state.attempts+=1
+                    else state.errors+=1; state.lastError=tostring(reason) end
+                end
+            end
+            table.clear(batch)
+        end
+        for _,item in ipairs(collectTargets(true)) do
+            if not state.alive or window.unloaded or token~=pass or not character() then break end
+            if not once and not enabled() then break end
+            if once or state.all or state[item.kind] then
+                if touch(item.part,pass,once) then table.insert(batch,item.part) end
+                if #batch>=8 then finishBatch() end
+            end
+        end
+        finishBatch()
+        completed=state.alive and not window.unloaded and token==pass and character()~=nil
+    end,debug.traceback)
+    releaseContacts()
+    state.busy=false
+    setthreadidentity(8)
+    if ok and completed then state.cycles+=1
+    elseif not ok then state.errors+=1; state.lastError=tostring(err); notify('Touch pass stopped: '..tostring(err):sub(1,120)) end
+    if state.alive and not window.unloaded then updateStatus() end
+    return ok and completed
+end
+-- Tween alternatives use physical character contact, without firetouchinterest.
+local function tweenCycle()
+    if state.busy or not character() or not tweenEnabled() then return false end
+    state.busy=true
+    local pass=token
+    local root=character()
+    local function valid()
+        return state.alive and not window.unloaded and token==pass
+            and tweenEnabled() and character()==root
+    end
+    local ok,err=xpcall(function()
+        for _,item in ipairs(collectTargets(true)) do
+            if not valid() then break end
+            local selected=state.tweenAll
+                or (item.kind=='pads' and state.tweenPads)
+                or (item.kind=='gudock' and state.tweenGudock)
+            local part=item.part
+            if selected and part:IsDescendantOf(workspace) and part.CanTouch then
+                -- Keep the root overlapping the touch part long enough for physics.
+                local goal=CFrame.new(part.Position)*root.CFrame.Rotation
+                local duration=math.clamp((root.Position-part.Position).Magnitude/80,.15,8)
+                local duration=math.clamp((root.Position-part.Position).Magnitude/5000,.02,.12)
+                local tween=TweenService:Create(root,TweenInfo.new(duration,Enum.EasingStyle.Linear),{CFrame=goal})
+                activeTween=tween
+                tween:Play()
+                repeat
+                    Run.Heartbeat:Wait()
+                until not valid() or not part:IsDescendantOf(workspace)
+                    or tween.PlaybackState~=Enum.PlaybackState.Playing
+                local reached=tween.PlaybackState==Enum.PlaybackState.Completed
+                if not reached then tween:Cancel() end
+                if activeTween==tween then activeTween=nil end
+                if not valid() then break end
+                if reached and part:IsDescendantOf(workspace) then
+                    local deadline=os.clock()+.2
+                    local deadline=os.clock()+.05
+                    repeat Run.Heartbeat:Wait() until not valid() or os.clock()>=deadline
+                    if valid() then state.attempts+=1 end
+                end
+            end
+        end
+    end,debug.traceback)
+    cancelTween()
+    state.busy=false
+    local completed=ok and valid()
+    if completed then state.cycles+=1
+    elseif not ok then
+        state.errors+=1; state.lastError=tostring(err)
+        notify('Tween pass stopped: '..tostring(err):sub(1,120))
+    end
+    if state.alive and not window.unloaded then updateStatus() end
+    return completed
+end
+local function toggle(name,key)
+    controls[key]=troll:CreateToggle({name=name,value=false,forgetState=true,callback=function(v)
+        state[key]=v
+        token+=1
+        cancelTween()
+        releaseContacts()
+    end})
+end
+toggle('Auto Troll All','all')
+toggle('Auto Troll Disappearing Parts','pads')
+toggle('Auto Troll Pad (Gudock)','gudock')
+toggle('Auto Troll Stairs','stairs')
+toggle('Auto Troll All [Tween]','tweenAll')
+toggle('Auto Troll Disappearing Parts [Tween]','tweenPads')
+toggle('Auto Troll Gudock [Tween]','tweenGudock')
+local function triggerOnce()
+    if state.busy or state.pending then notify('A troll pass is already running.'); return false end
+    state.pending=true
+    return true
+end
+troll:CreateButton({name='Trigger once on all troll parts',callback=triggerOnce})
+troll:CreateButton({name='Refresh Troll Targets',callback=function()
+    collectTargets(true); updateStatus(); notify('Troll targets refreshed.')
+end})
+-- Fixed travel points were checked against the live map's supporting floors.
+local destinations={
+    Winners=CFrame.new(282.21423,347.6463,-33.70064),
+    First=CFrame.new(-70.78579,147.64629,-77.70065),
+    Second=CFrame.new(-23.65151,250.74164,13.3996),
+}
+local function teleport(cf)
+    local root=character()
+    if root then root.AssemblyLinearVelocity=Vector3.zero; root.CFrame=cf else notify('Wait for your character.') end
+end
+local travelActions={}
+travelActions.Spawn=function()
+    local p=workspace:FindFirstChild('SpawnLocation')
+    teleport(p and p.CFrame+Vector3.new(0,p.Size.Y/2+3.5,0) or CFrame.new(-5.28579,4.14629,-4.70065))
+end
+travelActions.Winners=function() teleport(destinations.Winners) end
+travelActions.First=function() teleport(destinations.First) end
+travelActions.Second=function() teleport(destinations.Second) end
+travel:CreateButton({name='To Spawn',callback=travelActions.Spawn})
+travel:CreateButton({name='To Winners Area',callback=travelActions.Winners})
+travel:CreateButton({name='To First Troll (OG / Green)',callback=travelActions.First})
+travel:CreateButton({name='To 2nd Troll (Blue)',callback=travelActions.Second})
+travel:CreateButton({name='Save current pos',callback=function() local root=character(); if root then savedPosition=root.CFrame; notify('Position saved.') end end})
+travel:CreateButton({name='Return to saved pos',callback=function() if savedPosition then teleport(savedPosition) else notify('Save your position first.') end end})
+travel:CreateButton({name='Reset Saved Pos',callback=function() savedPosition=nil; notify('Saved position cleared.') end})
+local function restoreMovement()
+    for h,p in pairs(originals) do if h.Parent then h.WalkSpeed=p.speed; h.JumpPower=p.power; h.JumpHeight=p.height end end
+    table.clear(originals)
+end
+local applyControl=player:CreateToggle({name='Apply Changes',value=false,forgetState=true,callback=function(v) state.apply=v; if not v then restoreMovement() end end})
+player:CreateSlider({name='Walk Speed',range={8,80},increment=1,value=24,forgetState=true,callback=function(v) state.speed=v end})
+player:CreateSlider({name='Jump Power',range={20,120},increment=1,value=60,forgetState=true,callback=function(v) state.jump=v end})
+player:CreateSlider({name='Field of View',range={50,110},increment=1,value=math.floor(originalFov),forgetState=true,callback=function(v) if workspace.CurrentCamera then workspace.CurrentCamera.FieldOfView=v end end})
+local flight
+local function stopFlight()
+    if not flight then return end
+    local f=flight; flight=nil
+    f.velocity:Destroy(); f.orientation:Destroy(); f.attachment:Destroy()
+    if f.humanoid.Parent then f.humanoid.PlatformStand=f.platform; f.humanoid.AutoRotate=f.rotate end
+    if f.root.Parent then f.root.AssemblyLinearVelocity=Vector3.zero end
+end
+local function startFlight(root,h)
+    stopFlight()
+    local a=Instance.new('Attachment'); a.Name='LunyxFlyAttachment'; a.Parent=root
+    local v=Instance.new('LinearVelocity'); v.Name='LunyxFlyVelocity'; v.Attachment0=a; v.RelativeTo=Enum.ActuatorRelativeTo.World; v.MaxForce=math.huge; v.VectorVelocity=Vector3.zero; v.Parent=root
+    local o=Instance.new('AlignOrientation'); o.Name='LunyxFlyOrientation'; o.Attachment0=a; o.Mode=Enum.OrientationAlignmentMode.OneAttachment; o.MaxTorque=math.huge; o.Responsiveness=20; o.CFrame=root.CFrame.Rotation; o.Parent=root
+    flight={root=root,humanoid=h,attachment=a,velocity=v,orientation=o,platform=h.PlatformStand,rotate=h.AutoRotate}
+    h.PlatformStand=true; h.AutoRotate=false
+end
+local flyControl=player:CreateToggle({name='Fly',description='WASD to move, Space / E up, Left Ctrl / Q down.',value=false,forgetState=true,callback=function(v) state.fly=v; if not v then stopFlight() end end})
+player:CreateSlider({name='Fly Speed',range={10,150},increment=1,value=50,forgetState=true,callback=function(v) state.flySpeed=v end})
+local function stop()
+    token+=1; state.all=false; state.pads=false; state.gudock=false; state.stairs=false; state.pending=false
+    state.tweenAll=false; state.tweenPads=false; state.tweenGudock=false
+    cancelTween()
+    releaseContacts()
+    setthreadidentity(8)
+    for _,c in pairs(controls) do c:Set(false,true) end
+end
+troll:CreateButton({name='Stop All Troll Actions',callback=stop})
+troll:CreateText({name='Tween Description',text='use tween if your exec has low sunc or unc'})
+local function clean()
+    if not state.alive then return end
+    stop(); state.alive=false; state.fly=false
+    stopFlight(); restoreMovement()
+    for _,c in ipairs(connections) do c:Disconnect() end
+    if workspace.CurrentCamera then workspace.CurrentCamera.FieldOfView=originalFov end
+    if not window.unloaded then window:Unload() end
+    if env.LunyxHub and env.LunyxHub.State==state then env.LunyxHub=nil end
+end
+settings:CreateKeybind({name='Show / Hide Hub',value=Enum.KeyCode.RightShift,forgetState=true,callback=function() window:ToggleHide() end})
+settings:CreateButton({name='Unload Hub',callback=clean})
+env.LunyxHub={State=state,Window=window,Cleanup=clean,Stop=stop,Controls=controls,Apply=applyControl,Fly=flyControl,Targets=collectTargets,TriggerOnce=triggerOnce,TrollStatus=status,Travel=travelActions,Overview={Timer=timer,Players=serverPlayers},Tabs={overview,troll,travel,player,settings,themeManager}}
+bind(me.CharacterRemoving,function() token+=1; cancelTween(); releaseContacts() end)
+bind(Run.Heartbeat,function()
+    if window.unloaded then clean(); return end
+    local root,h=character()
+    if state.apply and h then
+        if not originals[h] then originals[h]={speed=h.WalkSpeed,power=h.JumpPower,height=h.JumpHeight} end
+        h.WalkSpeed=state.speed
+        if h.UseJumpPower then h.JumpPower=state.jump else h.JumpHeight=state.jump^2/(2*math.max(workspace.Gravity,1)) end
+    end
+    if state.fly and root then
+        if not flight or flight.root~=root then startFlight(root,h) end
+        local cam=workspace.CurrentCamera
+        local direction=Vector3.zero
+        if cam and not UIS:GetFocusedTextBox() then
+            local function down(key) return UIS:IsKeyDown(key) end
+            if down(Enum.KeyCode.W) then direction+=cam.CFrame.LookVector end
+            if down(Enum.KeyCode.S) then direction-=cam.CFrame.LookVector end
+            if down(Enum.KeyCode.D) then direction+=cam.CFrame.RightVector end
+            if down(Enum.KeyCode.A) then direction-=cam.CFrame.RightVector end
+            if down(Enum.KeyCode.E) or down(Enum.KeyCode.Space) then direction+=Vector3.yAxis end
+            if down(Enum.KeyCode.Q) or down(Enum.KeyCode.LeftControl) then direction-=Vector3.yAxis end
+        end
+        flight.velocity.VectorVelocity=direction.Magnitude>0 and direction.Unit*state.flySpeed or Vector3.zero
+        if cam then flight.orientation.CFrame=cam.CFrame.Rotation end
+    elseif flight then stopFlight() end
+end)
+task.spawn(function()
+    while state.alive and not window.unloaded do
+        local t=math.floor(os.clock()-executedAt)
+        setthreadidentity(8)
+        timer:Set(string.format('%02d:%02d:%02d',math.floor(t/3600),math.floor(t/60)%60,t%60))
+        updateStatus()
+        task.wait(1)
+    end
+end)
+task.spawn(function()
+    while state.alive and not window.unloaded do
+        if (state.pending or enabled() or tweenEnabled()) and character() then
+            local once=state.pending
+            -- Preserve a queued one-shot through respawn; it runs once the character is ready.
+            state.pending=false
+            local complete=true
+            if once or enabled() then complete=cycle(once) end
+            if tweenEnabled() and character() then tweenCycle() end
+            if once and not complete and state.alive and not window.unloaded and not character() then state.pending=true end
+            local pass=token; local deadline=os.clock()+.75
+            local pass=token; local deadline=os.clock()+(tweenEnabled() and .05 or .75)
+            repeat task.wait(.05) until not state.alive or window.unloaded or pass~=token or os.clock()>=deadline
+        else task.wait(.1) end
+    end
+end)
+updateStatus()
+overview:Select()
+notify('Ready. Right Shift shows or hides the hub.')
+return 'Lunyx Hub loaded / '..#collectTargets()..' troll targets / automation off'
