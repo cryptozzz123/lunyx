@@ -1,0 +1,1338 @@
+local G=getgenv()
+for _,key in ipairs({"__VicemasCleanup","__LunyxWindCleanup","__Lunyx302Cleanup"}) do
+ if type(G[key])=="function" then pcall(G[key]) end
+ G[key]=nil
+end
+
+local HUB="Lunyx Hub"
+local VERSION="3.0.1"
+local DISCORD="https://discord.gg/QNeY6WgEGY"
+local UNIVERSE=93740418
+if game.GameId~=UNIVERSE then
+ warn("Lunyx Hub: built for Hide and Seek Extreme, universe 93740418. Aborting.")
+ return
+end
+
+local cref=cloneref or function(x) return x end
+local function svc(name) return cref(game:GetService(name)) end
+local Players=svc("Players")
+local RS=svc("ReplicatedStorage")
+local Run=svc("RunService")
+local UIS=svc("UserInputService")
+local Lighting=svc("Lighting")
+local CoreGui=svc("CoreGui")
+local TweenService=svc("TweenService")
+local Stats=svc("Stats")
+local TeleportService=svc("TeleportService")
+local VirtualUser=svc("VirtualUser")
+local me=Players.LocalPlayer
+
+local Janitor={}
+local function dispose(item)
+ local t=typeof(item)
+ if t=="RBXScriptConnection" then item:Disconnect()
+ elseif t=="Instance" then item:Destroy()
+ elseif t=="function" then item()
+ elseif t=="thread" then task.cancel(item) end
+end
+local function keep(item) table.insert(Janitor,item) return item end
+local function wipe()
+ for i=#Janitor,1,-1 do
+  local item=Janitor[i]
+  Janitor[i]=nil
+  pcall(dispose,item)
+ end
+end
+
+local function need(parent,name)
+ local obj=parent:WaitForChild(name,12)
+ if not obj then error(string.format("Lunyx Hub: %s.%s not found",parent:GetFullName(),name),0) end
+ return obj
+end
+local PlayerData=need(me,"PlayerData")
+local D=need(RS,"GameData")
+local It=need(D,"It")
+local Running=need(D,"GameRunning")
+local Seeking=need(D,"ItSeeking")
+local SelectingIt=need(D,"SelectingIt")
+local Remotes=need(RS,"Remotes")
+local R={
+ Purchase=need(Remotes,"PurchaseItem"),
+ Character=need(Remotes,"EquipCharacter"),
+ Taunt=need(Remotes,"EquipTaunt"),
+ Pet=need(Remotes,"EquipPet"),
+ Sound=need(Remotes,"PlaySoundOthers"),
+}
+
+local Rayfield=G.__LunyxGen2
+if not Rayfield then
+ local ok,result=pcall(function() return assert(loadstring(game:HttpGet("https://sirius.menu/gen2")))() end)
+ if not ok then error("Rayfield Gen2 could not load: "..tostring(result)) end
+ Rayfield=result
+ G.__LunyxGen2=Rayfield
+end
+local Win
+local Action={flinging=false,generation=0,restore=nil}
+local alive=true
+local C={
+ pink=Color3.fromRGB(255,45,149),
+ cyan=Color3.fromRGB(0,229,255),
+ orange=Color3.fromRGB(255,138,61),
+ gold=Color3.fromRGB(255,214,10),
+ lilac=Color3.fromRGB(190,150,255),
+}
+
+local S={
+ esp=false,names=true,lobby=false,hiders=true,seeker=true,coins=false,
+ trans=0.55,hiderColor=C.cyan,seekerColor=C.pink,
+ speed=false,ws=24,jump=false,jp=60,infJump=false,noclip=false,
+ world="Off",fovOn=false,fov=70,
+ kill=false,killDelay=0.35,
+ farm="Off",farmSpeed=60,wins=false,antiAfk=false,pool=false,
+}
+local Sel={player=nil,Character=nil,Taunt=nil,Pet=nil}
+local startClock=os.clock()
+local baseCredits=PlayerData:FindFirstChild("Credits") and PlayerData.Credits.Value or 0
+local fps=60
+
+local lastNote={}
+local function note(title,content)
+ local key=string.format("%s|%s",title,content)
+ local now=os.clock()
+ if lastNote[key] and now-lastNote[key]<1.5 then return end
+ lastNote[key]=now
+ if Win and not Win.unloaded then pcall(function() Win:Notify({title=title,content=content,duration=4}) end) end
+end
+local function guard(name,fn)
+ return function(v)
+  local ok,err=pcall(fn,v)
+  if not ok then note(name,"Could not complete this action. "..tostring(err):sub(1,150)) end
+ end
+end
+
+local function guiParent()
+ if gethui then
+  local ok,h=pcall(gethui)
+  if ok and typeof(h)=="Instance" then return h end
+ end
+ return CoreGui
+end
+local function copyText(text)
+ local fn=setclipboard or toclipboard
+ if not fn then return false end
+ return (pcall(fn,text))
+end
+
+local function root() local c=me.Character return c and c:FindFirstChild("HumanoidRootPart") end
+local function hum() local c=me.Character return c and c:FindFirstChildOfClass("Humanoid") end
+local function charRoot(p) local c=p.Character local r=c and c:FindFirstChild("HumanoidRootPart") return r end
+local function charAlive(p)
+ local c=p.Character
+ local h=c and c:FindFirstChildOfClass("Humanoid")
+ return h~=nil and h.Health>0
+end
+local function inGame(p)
+ local pd=p:FindFirstChild("PlayerData")
+ local v=pd and pd:FindFirstChild("InGame")
+ return v~=nil and v.Value==true
+end
+local function isSeeker(p) return It.Value~="" and p.Name==It.Value end
+local function roleOf(p)
+ if Running.Value then
+  if isSeeker(p) then return "seeker" end
+  if inGame(p) then return "hider" end
+ end
+ return "lobby"
+end
+local function firstPart(x)
+ if not x then return nil end
+ if x:IsA("BasePart") then return x end
+ return x:FindFirstChildWhichIsA("BasePart",true)
+end
+local function spawnParts(container)
+ local t={}
+ if container then
+  for _,v in ipairs(container:GetChildren()) do
+   if v:IsA("BasePart") then table.insert(t,v) end
+  end
+ end
+ return t
+end
+local function lobbySpawns()
+ local l=workspace:FindFirstChild("Lobby")
+ return spawnParts(l and l:FindFirstChild("SpawnLocations"))
+end
+local function mapSpawns()
+ local m=workspace:FindFirstChild("Map")
+ return spawnParts(m and m:FindFirstChild("SpawnLocations"))
+end
+local function credits()
+ local v=PlayerData:FindFirstChild("Credits")
+ return v and v.Value or 0
+end
+local function owned(kind,name)
+ local inv=me:FindFirstChild("Inventory")
+ local f=inv and inv:FindFirstChild(string.format("%ss",kind))
+ return f~=nil and f:FindFirstChild(name)~=nil
+end
+local function tpCFrame(cf,label)
+ local r=root()
+ if not r then note("Teleport","Character unavailable.") return false end
+ r.AssemblyLinearVelocity=Vector3.zero
+ r.AssemblyAngularVelocity=Vector3.zero
+ r.CFrame=cf+Vector3.new(0,3,0)
+ if label then note("Teleport",string.format("Moved to %s.",label)) end
+ return true
+end
+
+local Tasks={}
+local function every(interval,fn) table.insert(Tasks,{interval=interval,acc=0,fn=fn,fails=0}) end
+keep(Run.Heartbeat:Connect(function(dt)
+ for _,t in ipairs(Tasks) do
+  if t.fails<8 then
+   t.acc+=dt
+   if t.acc>=t.interval then
+    local elapsed=t.acc
+    t.acc=0
+    local ok,err=pcall(t.fn,elapsed)
+    if not ok then
+     t.fails+=1
+     note("Error",tostring(err):sub(1,160))
+    end
+   end
+  end
+ end
+end))
+
+local ESP={map={}}
+local espRoot=keep(Instance.new("Folder"))
+espRoot.Name="LunyxESP"
+espRoot.Parent=guiParent()
+local coinRoot=keep(Instance.new("Folder"))
+coinRoot.Name="LunyxCoins"
+coinRoot.Parent=guiParent()
+
+local function dropESP(p)
+ local e=ESP.map[p]
+ if e then
+  e.hl:Destroy()
+  e.bb:Destroy()
+  ESP.map[p]=nil
+ end
+end
+local function ensureESP(p)
+ local e=ESP.map[p]
+ if e then return e end
+ local hl=Instance.new("Highlight")
+ hl.Name=tostring(p.UserId)
+ hl.DepthMode=Enum.HighlightDepthMode.AlwaysOnTop
+ hl.OutlineTransparency=0
+ hl.Parent=espRoot
+ local bb=Instance.new("BillboardGui")
+ bb.Name=hl.Name
+ bb.AlwaysOnTop=true
+ bb.Size=UDim2.fromOffset(170,36)
+ bb.StudsOffset=Vector3.new(0,3.4,0)
+ bb.ResetOnSpawn=false
+ bb.Parent=espRoot
+ local tl=Instance.new("TextLabel")
+ tl.Size=UDim2.fromScale(1,1)
+ tl.BackgroundTransparency=1
+ tl.Font=Enum.Font.GothamBold
+ tl.TextSize=13
+ tl.TextStrokeTransparency=0.35
+ tl.TextColor3=Color3.new(1,1,1)
+ tl.Parent=bb
+ e={hl=hl,bb=bb,tl=tl}
+ ESP.map[p]=e
+ return e
+end
+local function roleColor(role)
+ if role=="seeker" then return S.seekerColor end
+ if role=="hider" then return S.hiderColor end
+ return C.lilac
+end
+local function refreshESP()
+ if not S.esp then
+  for p in pairs(ESP.map) do dropESP(p) end
+  return
+ end
+ local mine=root()
+ for _,p in ipairs(Players:GetPlayers()) do
+  if p~=me then
+   local role=roleOf(p)
+   local r=charRoot(p)
+   local show=r~=nil and charAlive(p) and ((role=="seeker" and S.seeker) or (role=="hider" and S.hiders) or (role=="lobby" and S.lobby))
+   if show then
+    local e=ensureESP(p)
+    local col=roleColor(role)
+    e.hl.Adornee=p.Character
+    e.hl.FillColor=col
+    e.hl.OutlineColor=col:Lerp(Color3.new(1,1,1),0.45)
+    e.hl.FillTransparency=S.trans
+    e.hl.Enabled=true
+    e.bb.Adornee=r
+    e.bb.Enabled=S.names
+    if S.names then
+     local d=mine and (mine.Position-r.Position).Magnitude or 0
+     e.tl.TextColor3=col
+     e.tl.Text=string.format("%s\n%s  %dm",p.DisplayName,string.upper(role),math.floor(d))
+    end
+   else
+    local e=ESP.map[p]
+    if e then
+     e.hl.Enabled=false
+     e.hl.Adornee=nil
+     e.bb.Enabled=false
+    end
+   end
+  end
+ end
+end
+
+local Coin={set={},adorn={},skip={},conns={}}
+local function isCoinName(i) return i.Name=="Ring" or i.Name=="Credit" end
+local function coinOwner(part)
+ local go=workspace:FindFirstChild("GameObjects")
+ local p=part
+ while p and p~=go do
+  if isCoinName(p) then return p end
+  p=p.Parent
+ end
+end
+local function trackCoin(i)
+ if i:IsA("BasePart") and coinOwner(i) then Coin.set[i]=true end
+end
+local function untrackCoin(i)
+ Coin.set[i]=nil
+ Coin.skip[i]=nil
+ if Coin.adorn[i] then Coin.adorn[i]:Destroy() Coin.adorn[i]=nil end
+end
+local function bindGameObjects()
+ for _,c in ipairs(Coin.conns) do c:Disconnect() end
+ table.clear(Coin.conns)
+ for p in pairs(Coin.set) do untrackCoin(p) end
+ local go=workspace:FindFirstChild("GameObjects")
+ if not go then return end
+ for _,p in ipairs(go:QueryDescendants("BasePart")) do trackCoin(p) end
+ table.insert(Coin.conns,go.DescendantAdded:Connect(function(i)
+  task.defer(function()
+   if not alive or not i.Parent then return end
+   trackCoin(i)
+   if i:IsA("Model") or i:IsA("Folder") then
+    for _,p in ipairs(i:QueryDescendants("BasePart")) do trackCoin(p) end
+   end
+  end)
+ end))
+ table.insert(Coin.conns,go.DescendantRemoving:Connect(untrackCoin))
+end
+bindGameObjects()
+keep(function() for _,c in ipairs(Coin.conns) do c:Disconnect() end end)
+keep(workspace.ChildAdded:Connect(function(c) if c.Name=="GameObjects" then task.defer(bindGameObjects) end end))
+keep(workspace.ChildRemoved:Connect(function(c) if c.Name=="GameObjects" then task.defer(bindGameObjects) end end))
+local function coinCollected(c)
+ local p=c
+ local go=workspace:FindFirstChild("GameObjects")
+ while p and p~=go do
+  local v=p:FindFirstChild("Collected")
+  if (v and v:IsA("BoolValue") and v.Value) or p:GetAttribute("Collected")==true then return true end
+  p=p.Parent
+ end
+ return false
+end
+local function coinFree(c)
+ if not c.Parent or coinCollected(c) then return false end
+ local sk=Coin.skip[c]
+ return not (sk and sk>os.clock())
+end
+local function refreshCoinESP()
+ if not S.coins then
+  for c,a in pairs(Coin.adorn) do a:Destroy() Coin.adorn[c]=nil end
+  return
+ end
+ for c in pairs(Coin.set) do
+  local visible=c:IsDescendantOf(workspace) and not coinCollected(c)
+  local a=Coin.adorn[c]
+  if visible and not a then
+   a=Instance.new("BoxHandleAdornment")
+   a.Adornee=c
+   a.Size=c.Size+Vector3.new(0.5,0.5,0.5)
+   a.AlwaysOnTop=true
+   a.ZIndex=1
+   a.Transparency=0.3
+   a.Color3=c.Name=="Ring" and C.pink or C.gold
+   a.Parent=coinRoot
+   Coin.adorn[c]=a
+  elseif not visible and a then
+   a:Destroy()
+   Coin.adorn[c]=nil
+  end
+ end
+end
+
+local Move={ws0=nil,jp0=nil,ujp0=nil}
+local charConns={}
+local function clearCharConns()
+ for i=#charConns,1,-1 do
+  pcall(function() charConns[i]:Disconnect() end)
+  charConns[i]=nil
+ end
+end
+local function applyMovement()
+ if Action.flinging then return end
+ local h=hum()
+ if not h then return end
+ if S.speed and h.WalkSpeed~=S.ws then h.WalkSpeed=S.ws end
+ if S.jump then
+  if not h.UseJumpPower then h.UseJumpPower=true end
+  if h.JumpPower~=S.jp then h.JumpPower=S.jp end
+ end
+end
+local function setSpeed(on)
+ S.speed=on
+ local h=hum()
+ if on then
+  if h and not Move.ws0 then Move.ws0=h.WalkSpeed end
+  applyMovement()
+ else
+  if h and Move.ws0 then h.WalkSpeed=Move.ws0 end
+  Move.ws0=nil
+ end
+end
+local function setJump(on)
+ S.jump=on
+ local h=hum()
+ if on then
+  if h and not Move.jp0 then Move.jp0=h.JumpPower Move.ujp0=h.UseJumpPower end
+  applyMovement()
+ else
+  if h and Move.jp0 then h.UseJumpPower=Move.ujp0 h.JumpPower=Move.jp0 end
+  Move.jp0=nil
+ end
+end
+
+local NC={parts={}}
+local function ncScan(char)
+ for _,p in ipairs(char:QueryDescendants("BasePart")) do
+  if p:IsA("BasePart") and NC.parts[p]==nil then NC.parts[p]=p.CanCollide end
+ end
+end
+local function setNoclip(on)
+ S.noclip=on
+ if on then
+  local c=me.Character
+  if c then ncScan(c) end
+ else
+  for p,v in pairs(NC.parts) do
+   if p.Parent then p.CanCollide=v end
+  end
+  table.clear(NC.parts)
+ end
+end
+keep(Run.Stepped:Connect(function()
+ if not S.noclip or Action.flinging then return end
+ for p in pairs(NC.parts) do
+  if p.Parent then
+   if p.CanCollide then p.CanCollide=false end
+  else
+   NC.parts[p]=nil
+  end
+ end
+end))
+keep(UIS.JumpRequest:Connect(function()
+ if not S.infJump then return end
+ local h=hum()
+ if h then h:ChangeState(Enum.HumanoidStateType.Jumping) end
+end))
+
+local Farm={gen=0,tween=nil}
+local function nearestCoin(from)
+ local best,bd
+ for c in pairs(Coin.set) do
+  if coinFree(c) then
+   local d=(c.Position-from).Magnitude
+   if not bd or d<bd then best,bd=c,d end
+  end
+ end
+ return best,bd
+end
+local function stopTween()
+ if Farm.tween then
+  pcall(function() Farm.tween:Cancel() end)
+  Farm.tween=nil
+ end
+end
+local function farmLoop(gen,mode)
+ while Farm.gen==gen do
+  local r=root()
+  local h=hum()
+  if r and h and h.Health>0 and not Action.flinging then
+   local c,dist=nearestCoin(r.Position)
+   if c then
+    if mode=="Tween" then
+     local dur=math.max(dist/S.farmSpeed,0.05)
+     local tw=TweenService:Create(r,TweenInfo.new(dur,Enum.EasingStyle.Linear),{CFrame=CFrame.new(c.Position)})
+     Farm.tween=tw
+     tw:Play()
+     local t0=os.clock()
+     while Farm.gen==gen and tw.PlaybackState==Enum.PlaybackState.Playing and coinFree(c) and os.clock()-t0<dur+0.5 do
+      task.wait()
+     end
+     tw:Cancel()
+     Farm.tween=nil
+    else
+     r.CFrame=CFrame.new(c.Position)
+     r.AssemblyLinearVelocity=Vector3.zero
+     task.wait(0.12)
+    end
+    if Farm.gen==gen and c.Parent and not coinCollected(c) then Coin.skip[c]=os.clock()+4 end
+   else
+    task.wait(0.25)
+   end
+  else
+   task.wait(0.5)
+  end
+  task.wait()
+ end
+end
+local function setFarm(mode)
+ Farm.gen+=1
+ stopTween()
+ S.farm=mode
+ if mode~="Off" then task.spawn(farmLoop,Farm.gen,mode) end
+end
+
+local Wins={prev=nil,gui=nil}
+local function winsBanner(show) end
+local function parkInLobby()
+ local r=root()
+ local spots=lobbySpawns()
+ if not r or #spots==0 then return false end
+ local sp=spots[math.random(1,#spots)]
+ r.CFrame=sp.CFrame+Vector3.new(0,3,0)
+ r.AssemblyLinearVelocity=Vector3.zero
+ task.wait(0.1)
+ r=root()
+ if r then r.Anchored=true end
+ return true
+end
+local function setWins(on)
+ S.wins=on
+ if on then
+  local r=root()
+  if not r then note("Win Farm","Respawn first.") S.wins=false return false end
+  Wins.prev=r.CFrame
+  if not parkInLobby() then note("Win Farm","Lobby spawn not found.") S.wins=false return false end
+  winsBanner(true)
+  note("Win Farm","Parked in lobby.")
+ else
+  winsBanner(false)
+  local r=root()
+  if r then
+   r.Anchored=false
+   if Wins.prev then r.CFrame=Wins.prev r.AssemblyLinearVelocity=Vector3.zero end
+  end
+  Wins.prev=nil
+  note("Win Farm","Stopped.")
+ end
+ return true
+end
+
+local lastKill=0
+local function killTick()
+ if Action.flinging or not S.kill or not Running.Value or not Seeking.Value or not isSeeker(me) then return end
+ local now=os.clock()
+ if now-lastKill<S.killDelay then return end
+ local r=root()
+ if not r then return end
+ local best,bd
+ for _,p in ipairs(Players:GetPlayers()) do
+  if p~=me and roleOf(p)=="hider" and charAlive(p) then
+   local pr=charRoot(p)
+   if pr then
+    local d=(pr.Position-r.Position).Magnitude
+    if not bd or d<bd then best,bd=pr,d end
+   end
+  end
+ end
+ if best then
+  lastKill=now
+  r.CFrame=best.CFrame+Vector3.new(0,0.5,0)
+  r.AssemblyLinearVelocity=Vector3.zero
+ end
+end
+local function safety()
+ if Action.flinging then note("Hider","Wait for the fling to finish.") return end
+ local sp=Players:FindFirstChild(It.Value)
+ local sr=sp and charRoot(sp)
+ if not sr then note("Hider","No seeker is available.") return end
+ local spots=mapSpawns()
+ if #spots==0 then note("Hider","The map is not ready.") return end
+ table.sort(spots,function(a,b) return (a.Position-sr.Position).Magnitude>(b.Position-sr.Position).Magnitude end)
+ tpCFrame(spots[1].CFrame,"safety")
+end
+
+local afkConn
+local function setAntiAfk(on)
+ S.antiAfk=on
+ if afkConn then afkConn:Disconnect() afkConn=nil end
+ if on then
+  afkConn=me.Idled:Connect(function()
+   pcall(function()
+    VirtualUser:CaptureController()
+    VirtualUser:ClickButton2(Vector2.new())
+   end)
+  end)
+ end
+end
+keep(function() if afkConn then afkConn:Disconnect() afkConn=nil end end)
+
+local World={saved=nil,fx={},fov0=nil}
+local LIGHT_KEYS={"Ambient","OutdoorAmbient","Brightness","ClockTime","FogEnd","FogStart","FogColor","GlobalShadows","ColorShift_Top","ColorShift_Bottom","ExposureCompensation"}
+local PRESET={
+ FullBright={
+  Ambient=Color3.fromRGB(180,180,180),OutdoorAmbient=Color3.fromRGB(180,180,180),
+  Brightness=3,ClockTime=14,FogEnd=100000,GlobalShadows=false,
+ },
+ ["Vice Sunset"]={
+  Ambient=Color3.fromRGB(120,60,150),OutdoorAmbient=Color3.fromRGB(255,120,170),
+  Brightness=2.4,ClockTime=18.3,FogColor=Color3.fromRGB(255,110,170),FogStart=200,FogEnd=2600,
+  ColorShift_Top=Color3.fromRGB(255,120,60),ColorShift_Bottom=Color3.fromRGB(255,45,149),
+  ExposureCompensation=0.15,
+ },
+}
+local function clearFx()
+ for _,e in pairs(World.fx) do pcall(function() e:Destroy() end) end
+ table.clear(World.fx)
+end
+local function ensureFx()
+ if not World.fx.grade or not World.fx.grade.Parent then
+  local g=Instance.new("ColorCorrectionEffect")
+  g.Name="VicemasGrade"
+  g.TintColor=Color3.fromRGB(255,205,240)
+  g.Saturation=0.3
+  g.Contrast=0.12
+  g.Brightness=0.02
+  g.Parent=Lighting
+  World.fx.grade=g
+ end
+ if not World.fx.bloom or not World.fx.bloom.Parent then
+  local b=Instance.new("BloomEffect")
+  b.Name="VicemasBloom"
+  b.Intensity=0.7
+  b.Size=28
+  b.Threshold=0.85
+  b.Parent=Lighting
+  World.fx.bloom=b
+ end
+ if not World.fx.haze or not World.fx.haze.Parent then
+  local a=Instance.new("Atmosphere")
+  a.Name="VicemasHaze"
+  a.Density=0.3
+  a.Offset=0.25
+  a.Color=Color3.fromRGB(255,170,200)
+  a.Decay=Color3.fromRGB(255,90,150)
+  a.Glare=0.4
+  a.Haze=1.2
+  a.Parent=Lighting
+  World.fx.haze=a
+ end
+end
+local function restoreLighting()
+ if World.saved then
+  for k,v in pairs(World.saved) do pcall(function() Lighting[k]=v end) end
+  World.saved=nil
+ end
+ clearFx()
+end
+local function applyWorld()
+ if S.world=="Off" then
+  if World.saved then restoreLighting() end
+  return
+ end
+ if not World.saved then
+  local t={}
+  for _,k in ipairs(LIGHT_KEYS) do t[k]=Lighting[k] end
+  World.saved=t
+ end
+ for k,v in pairs(PRESET[S.world]) do
+  if Lighting[k]~=v then Lighting[k]=v end
+ end
+ if S.world=="Vice Sunset" then ensureFx() else clearFx() end
+end
+local function applyFov()
+ local cam=workspace.CurrentCamera
+ if not cam then return end
+ if S.fovOn then
+  if not World.fov0 then World.fov0=cam.FieldOfView end
+  if cam.FieldOfView~=S.fov then cam.FieldOfView=S.fov end
+ elseif World.fov0 then
+  cam.FieldOfView=World.fov0
+  World.fov0=nil
+ end
+end
+
+local function fmtTime(s)
+ s=math.max(0,math.floor(s))
+ return string.format("%dm %02ds",math.floor(s/60),s%60)
+end
+local function itChance()
+ local total,mine=0,0
+ for _,p in ipairs(Players:GetPlayers()) do
+  local pd=p:FindFirstChild("PlayerData")
+  local afk=pd and pd:FindFirstChild("AFK")
+  local w=pd and pd:FindFirstChild("ItWeight")
+  local m=pd and pd:FindFirstChild("ItWeightMultiplier")
+  if afk and w and m and afk.Value==false then
+   local x=w.Value*m.Value
+   total+=x
+   if p==me then mine=x end
+  end
+ end
+ if total<=0 then return 0 end
+ return mine/total*100
+end
+local function pingMs()
+ local ok,v=pcall(function() return Stats.Network.ServerStatsItem["Data Ping"]:GetValue() end)
+ return ok and math.floor(v) or 0
+end
+local function valueOf(name)
+ local v=PlayerData:FindFirstChild(name)
+ return v and tostring(v.Value) or ""
+end
+local function activeFeatures()
+ local t={}
+ if S.esp then table.insert(t,"ESP") end
+ if S.coins then table.insert(t,"Coin ESP") end
+ if S.speed then table.insert(t,"Speed") end
+ if S.jump then table.insert(t,"Jump") end
+ if S.infJump then table.insert(t,"Infinite Jump") end
+ if S.noclip then table.insert(t,"Noclip") end
+ if S.world~="Off" then table.insert(t,S.world) end
+ if S.fovOn then table.insert(t,"FOV") end
+ if S.farm~="Off" then table.insert(t,string.format("Coin Farm %s",S.farm)) end
+ if S.wins then table.insert(t,"Win Farm") end
+ if S.kill then table.insert(t,"Auto Tag") end
+ if S.antiAfk then table.insert(t,"Anti AFK") end
+ return #t>0 and table.concat(t,", ") or "None"
+end
+local function statusText()
+ local role=roleOf(me)
+ local roleText=role=="seeker" and "Seeker" or (role=="hider" and "Hider" or (Running.Value and "Spectating" or "Lobby"))
+ local phase=not Running.Value and "Waiting for round" or (Seeking.Value and "Seeker released" or "Hiding phase")
+ local alive=0
+ for _,p in ipairs(Players:GetPlayers()) do
+  if roleOf(p)=="hider" then alive+=1 end
+ end
+ local startCount=D:FindFirstChild("StartingAmountOfHiders")
+ local timerVal=RS:FindFirstChild("Timer") and RS.Timer:FindFirstChild("Time")
+ local timerVis=RS:FindFirstChild("Timer") and RS.Timer:FindFirstChild("TimeVisible")
+ local gain=credits()-baseCredits
+ local lines={
+  string.format("Player: %s (@%s)",me.DisplayName,me.Name),
+  string.format("Role: %s",roleText),
+  string.format("Round: %s",phase),
+  string.format("Seeker: %s",It.Value~="" and It.Value or "None"),
+  string.format("Hiders alive: %d of %d",alive,startCount and startCount.Value or 0),
+  string.format("Round timer: %s",(timerVis and timerVis.Value and timerVal) and fmtTime(timerVal.Value) or "Hidden"),
+  string.format("Credits: %d (session %s%d)",credits(),gain>=0 and "+" or "-",math.abs(gain)),
+  string.format("Equipped: %s, %s, %s",valueOf("EquippedCharacter"),valueOf("EquippedTaunt"),valueOf("EquippedPet")=="" and "no pet" or valueOf("EquippedPet")),
+  string.format("Chance to be It: %.2f%%",itChance()),
+  string.format("Server: %d players, %d FPS, %d ms ping",#Players:GetPlayers(),math.floor(fps),pingMs()),
+  string.format("Session: %s",fmtTime(os.clock()-startClock)),
+  string.format("Active: %s",activeFeatures()),
+ }
+ return table.concat(lines,"\n")
+end
+local function poolText()
+ local f=D:FindFirstChild("ItSelection")
+ if not f then return "No selection data" end
+ local rows={}
+ for _,v in ipairs(f:GetChildren()) do
+  if v:IsA("IntValue") then
+   local pl=Players:GetPlayerByUserId(v.Value)
+   table.insert(rows,{tonumber(v.Name) or 99,pl and pl.Name or string.format("UserId %d",v.Value)})
+  end
+ end
+ table.sort(rows,function(a,b) return a[1]<b[1] end)
+ local out={}
+ for _,r in ipairs(rows) do table.insert(out,string.format("Slot %d: %s",r[1],r[2])) end
+ return #out>0 and table.concat(out,"\n") or "Pool is empty"
+end
+
+local function readCatalog()
+ local fallback={
+  Character={{"Emma",0},{"Ethan",0},{"Ice Bear",200},{"Jacob",220},{"Grizzly",250},{"Panda",250},{"Jake",300},{"Sophia",300}},
+  Taunt={{"Wave",0},{"Freestyle",115}},
+  Pet={{"Tee Vee",40},{"Bat",40},{"Penguin",45},{"Honey Badger",60},{"Mechatronic Spider",60},{"Rubber Duckie",65},{"Eye",70},{"King Julien",70},{"Snow Gentleman",85},{"Doge",90},{"UFO",225},{"Golden Doge",295}},
+ }
+ local cat={Character={},Taunt={},Pet={}}
+ pcall(function()
+  local sf=me.PlayerGui.MainGui.ShopFrame.MainFrame.ScrollingFrame
+  local spec={{"CharactersFrame","Character","CharacterName"},{"TauntsFrame","Taunt","TauntName"},{"PetsFrame","Pet","PetName"}}
+  for _,s in ipairs(spec) do
+   local fr=sf:FindFirstChild(s[1])
+   if fr then
+    for _,item in ipairs(fr:GetChildren()) do
+     local d=item:FindFirstChild("Data")
+     local nm=d and d:FindFirstChild(s[3])
+     local ty=d and d:FindFirstChild("Type")
+     local pr=d and d:FindFirstChild("Prize")
+     if nm and ty and pr and nm.Value~="" and (string.find(ty.Value,"Credits") or string.find(ty.Value,"Free")) then
+      table.insert(cat[s[2]],{nm.Value,pr.Value})
+     end
+    end
+   end
+  end
+ end)
+ for kind,list in pairs(cat) do
+  if #list==0 then cat[kind]=fallback[kind] end
+  table.sort(cat[kind],function(a,b) if a[2]~=b[2] then return a[2]<b[2] end return a[1]<b[1] end)
+ end
+ return cat
+end
+local shopBusy=false
+local function buyAndEquip(kind,name,cost)
+ if shopBusy then note("Shop","A purchase is already running.") return false end
+ if not name then note("Shop","Select an item first.") return false end
+ local already=owned(kind,name)
+ if already then note("Shop","You already own "..name..". Equipping it now.") end
+ if not already then
+  if credits()<cost then note("Shop",string.format("You need %d credits. You have %d.",cost,credits())) return false end
+  shopBusy=true
+  local ok,res=pcall(function() return R.Purchase:InvokeServer(name,kind) end)
+  shopBusy=false
+  if not ok or not res then note("Shop","The purchase failed. Try again.") return false end
+  local deadline=os.clock()+4
+  repeat task.wait(.1) until owned(kind,name) or os.clock()>deadline or not alive
+  if not owned(kind,name) then note("Shop","The purchase has not been confirmed.") return false end
+  note("Shop","You bought "..name..".")
+ end
+ local ok=pcall(R[kind].FireServer,R[kind],name)
+ if not ok then note("Shop","Could not equip "..name..".") return false end
+ note("Shop","Equipped "..name..".")
+ return true
+end
+local Keep={Character=false,Taunt=false,Pet=false}
+local equippedKey={Character="EquippedCharacter",Taunt="EquippedTaunt",Pet="EquippedPet"}
+local function keepEquippedTick()
+ for kind,on in pairs(Keep) do
+  local want=Sel[kind]
+  local cur=PlayerData:FindFirstChild(equippedKey[kind])
+  if on and want and cur and cur.Value~=want and owned(kind,want) then
+   pcall(R[kind].FireServer,R[kind],want)
+  end
+ end
+end
+
+local function theme(bg,panel,accent)
+ return {
+  WindowColor=ColorSequence.new(bg),ElementGradient=ColorSequence.new(panel),
+  ElementTransparency=0,ContentColor=Color3.fromRGB(240,240,245),TitlingColor=Color3.new(1,1,1),
+  AccentColor=accent,AccentStroke=accent,SliderProgress=ColorSequence.new(accent),
+  TabBackground=ColorSequence.new(accent),TabColor=Color3.fromRGB(255,255,255),
+  TabStroke=ColorSequence.new(accent),FieldBackground=panel,DropdownHighlight=accent,
+  ElementStroke=panel:Lerp(Color3.new(1,1,1),.12),LiveAnimation=false,
+ }
+end
+local Themes={
+ Black=theme(Color3.fromRGB(8,8,10),Color3.fromRGB(20,20,24),Color3.fromRGB(110,110,125)),
+ Vicemas=theme(Color3.fromRGB(22,9,34),Color3.fromRGB(39,18,54),Color3.fromRGB(220,60,144)),
+ Red=theme(Color3.fromRGB(22,10,12),Color3.fromRGB(38,20,23),Color3.fromRGB(192,50,65)),
+ Blue=theme(Color3.fromRGB(9,16,27),Color3.fromRGB(18,30,48),Color3.fromRGB(40,100,195)),
+ Yellow=theme(Color3.fromRGB(21,19,10),Color3.fromRGB(35,31,18),Color3.fromRGB(150,115,18)),
+ Grey=theme(Color3.fromRGB(31,32,36),Color3.fromRGB(45,47,52),Color3.fromRGB(105,112,128)),
+ Christmas=theme(Color3.fromRGB(17,47,37),Color3.fromRGB(28,68,50),Color3.fromRGB(205,65,75)),
+ ["Vice City"]=theme(Color3.fromRGB(51,29,76),Color3.fromRGB(66,44,93),Color3.fromRGB(227,88,161)),
+}
+Themes["Vice City"].WindowColor=ColorSequence.new(Color3.fromRGB(65,35,94),Color3.fromRGB(31,73,102))
+Themes["Vice City"].ElementGradient=ColorSequence.new(Color3.fromRGB(79,49,109),Color3.fromRGB(45,79,111))
+Themes["Vice City"].SliderProgress=ColorSequence.new(Color3.fromRGB(241,110,166),Color3.fromRGB(84,211,219))
+Themes["Vice City"].TabBackground=ColorSequence.new(Color3.fromRGB(195,63,136),Color3.fromRGB(125,70,184))
+Themes["Vice City"].SurfaceStroke=Color3.fromRGB(128,154,194)
+Themes.Christmas.WindowColor=ColorSequence.new(Color3.fromRGB(22,64,47),Color3.fromRGB(60,33,40))
+Themes.Christmas.SliderProgress=ColorSequence.new(Color3.fromRGB(233,92,92),Color3.fromRGB(112,210,155))
+local activeTheme="Vice City"
+Win=Rayfield:CreateWindow({name="Lunyx Hub - v"..VERSION,subtitle="Hide and Seek Extreme",icon=0,showIcon=0,showName="Lunyx",sidebarLayout=not UIS.TouchEnabled,theme=Themes[activeTheme],configuration={autoSave=false,autoLoad=false}})
+if Win.topbarIcon then Win.topbarIcon.Visible=false end
+if Win.collapsedIcon then Win.collapsedIcon.Visible=false end
+local viewportCamera
+local viewportConnection
+local function fitWindow()
+ local cam=workspace.CurrentCamera
+ if not cam then return end
+ local viewport=cam.ViewportSize
+ Win.size=UDim2.fromOffset(math.min(685,math.max(280,viewport.X-24)),math.min(500,math.max(230,viewport.Y-80)))
+ if not Win.hidden then Win.main.Size=Win.size end
+end
+local function bindViewport()
+ if viewportConnection then viewportConnection:Disconnect() end
+ viewportCamera=workspace.CurrentCamera
+ if viewportCamera then viewportConnection=viewportCamera:GetPropertyChangedSignal("ViewportSize"):Connect(fitWindow) end
+ fitWindow()
+end
+bindViewport()
+keep(workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(bindViewport))
+keep(function() if viewportConnection then viewportConnection:Disconnect() end end)
+local function setTheme(name)
+ if not Themes[name] then note("Theme","Choose a theme from the list.") return end
+ Win:ChangeTheme("default")
+ Win:ChangeTheme(Themes[name])
+ activeTheme=name
+end
+local T={}
+local function tab(key,title,icon) T[key]=Win:CreateTab({name=title,icon=icon or 0}) end
+tab("home","Home",10723407389)
+tab("esp","ESP",10723346959)
+tab("seeker","Seeker",10709818534)
+tab("hider","Hider",10734951847)
+tab("troll","Troll",10723396107)
+tab("travel","Travel",10734886004)
+tab("player","Player",10747373176)
+tab("shop","Shop",10734952273)
+tab("sound","Music",10734905958)
+tab("themes","Theme Manager",10734910430)
+tab("misc","Settings",10734950309)
+local Controls={}
+local function toggle(t,title,desc,fn,default)
+ local c=t:CreateToggle({name=title,description=desc~="" and desc or nil,value=default or false,forgetState=true,callback=guard(title,function(v)
+  fn(v)
+  note(title,v and "Enabled." or "Disabled.")
+ end)})
+ Controls[title]=c
+ return c
+end
+local function slider(t,title,min,max,default,step,fn)
+ local c=t:CreateSlider({name=title,range={min,max},value=default,increment=step,forgetState=true,callback=guard(title,fn)})
+ Controls[title]=c
+ return c
+end
+local function button(t,title,desc,fn)
+ return t:CreateButton({name=title,description=desc~="" and desc or nil,callback=guard(title,fn)})
+end
+local function dropdown(t,title,options,value,fn)
+ local c=t:CreateDropdown({name=title,options=options,value=value,forgetState=true,callback=guard(title,function(v) fn(type(v)=="table" and v[1] or v) end)})
+ Controls[title]=c
+ return c
+end
+local StatusPara=T.home:CreateText({name="Your Session",text=statusText()})
+local function copyInvite()
+ note("Discord",copyText(DISCORD) and "Invite copied." or DISCORD)
+end
+button(T.home,"Copy Discord Invite","",copyInvite)
+button(T.home,"Rejoin Server","",function() TeleportService:TeleportToPlaceInstance(game.PlaceId,game.JobId,me) end)
+
+S.hiders=true
+S.seeker=true
+toggle(T.esp,"Player ESP","See players through walls.",function(v) S.esp=v; refreshESP() end)
+toggle(T.esp,"Show Hiders","",function(v) S.hiders=v; refreshESP() end,true)
+toggle(T.esp,"Show Seeker","",function(v) S.seeker=v; refreshESP() end,true)
+toggle(T.esp,"Show Lobby Players","",function(v) S.lobby=v; refreshESP() end)
+toggle(T.esp,"Names and Distance","",function(v) S.names=v; refreshESP() end,true)
+toggle(T.esp,"Coin ESP","Show coins while you are in the round.",function(v)
+ S.coins=v; bindGameObjects(); refreshCoinESP()
+ if v and not inGame(me) then note("Coins","Coins appear when you enter a round.") end
+end)
+slider(T.esp,"Highlight Transparency",0,100,55,1,function(v) S.trans=v/100; refreshESP() end)
+T.esp:CreateColorPicker({name="Hider Color",color=S.hiderColor,forgetState=true,callback=guard("Hider Color",function(c) S.hiderColor=c; refreshESP() end)})
+T.esp:CreateColorPicker({name="Seeker Color",color=S.seekerColor,forgetState=true,callback=guard("Seeker Color",function(c) S.seekerColor=c; refreshESP() end)})
+toggle(T.seeker,"Auto Tag Hiders","Works when you are the seeker.",function(v)
+ S.kill=v
+ if v and not isSeeker(me) then note("Seeker","Auto Tag will run when you become the seeker.") end
+end)
+slider(T.seeker,"Tag Delay",.1,1.5,.35,.05,function(v) S.killDelay=v end)
+button(T.seeker,"TP To Nearest Hider","",function()
+ local r=root(); if not r then note("Travel","Wait for your character.") return end
+ local best,dist
+ for _,p in ipairs(Players:GetPlayers()) do
+  if p~=me and roleOf(p)=="hider" and charAlive(p) then
+   local pr=charRoot(p); local d=pr and (pr.Position-r.Position).Magnitude
+   if d and (not dist or d<dist) then best=pr; dist=d end
+  end
+ end
+ if best then tpCFrame(best.CFrame,"nearest hider") else note("Seeker","No hiders are available.") end
+end)
+local PoolPara=T.seeker:CreateText({name="Seeker Selection",text=poolText()})
+toggle(T.seeker,"Notify Seeker Selection","",function(v) S.pool=v end)
+
+button(T.hider,"TP To Safety","Move to the map spawn farthest from the seeker.",safety)
+dropdown(T.hider,"Coin Farm",{"Off","Teleport","Tween"},"Off",function(v) setFarm(v); note("Coin Farm",v=="Off" and "Stopped." or "Started.") end)
+slider(T.hider,"Coin Farm Speed",10,150,60,1,function(v) S.farmSpeed=v end)
+toggle(T.hider,"Farm Wins","Stay in the lobby during the round.",function(v)
+ if not setWins(v) and Controls["Farm Wins"] then Controls["Farm Wins"]:Set(false,true) end
+end)
+
+local function playerNames()
+ local list={}
+ for _,p in ipairs(Players:GetPlayers()) do if p~=me then table.insert(list,p.Name) end end
+ table.sort(list)
+ if #list==0 then return {"None"} end
+ return list
+end
+Sel.player=playerNames()[1]
+local PlayerDD,TrollDD
+local function refreshPlayerList()
+ local list=playerNames()
+ if not table.find(list,Sel.player) then Sel.player=list[1] end
+ for _,dd in ipairs({PlayerDD,TrollDD}) do
+  if dd then dd:Refresh(list); dd:Set(Sel.player,true) end
+ end
+end
+
+local function strike(target)
+ if Action.flinging then return false,"A fling is already running." end
+ if not target or target==me then return false,"Choose another player." end
+ local r,h=root(),hum()
+ local tr=charRoot(target)
+ if not r or not h or h.Health<=0 or not tr then return false,"A character is unavailable." end
+ if target.Name==It.Value and inGame(me) and not isSeeker(me) then return false,"Touching the seeker can eliminate you. Try Fling Seeker while you are in the lobby." end
+ if r.Anchored then return false,"Turn off Farm Wins first." end
+ if S.farm~="Off" or S.kill then return false,"Turn off Coin Farm and Auto Tag first." end
+ Action.flinging=true
+ local generation=Action.generation
+ local cam=workspace.CurrentCamera
+ if tr.Anchored then Action.flinging=false; return false,"The target is anchored." end
+ local targetStart=tr.Position
+ local maxSpeed,maxDistance=0,0
+ local saved={position=r.CFrame,parts={},camera=cam,kind=cam and cam.CameraType,subject=cam and cam.CameraSubject,cframe=cam and cam.CFrame,walk=h.WalkSpeed,rotate=h.AutoRotate,platform=h.PlatformStand}
+ for _,p in ipairs(me.Character:QueryDescendants("BasePart")) do saved.parts[p]={collide=p.CanCollide,touch=p.CanTouch,physical=p.CustomPhysicalProperties,group=p.CollisionGroup,massless=p.Massless} end
+ local force,spin,attachment
+ local restored=false
+ local function restore()
+  if restored then return end
+  restored=true
+  if force then force:Destroy() end
+  if spin then spin:Destroy() end
+  if attachment then attachment:Destroy() end
+  pcall(function()
+   if r.Parent then r.AssemblyLinearVelocity=Vector3.zero; r.AssemblyAngularVelocity=Vector3.zero; r.CFrame=saved.position+Vector3.new(0,2,0) end
+  end)
+  for p,v in pairs(saved.parts) do if p.Parent then pcall(function() p.CanCollide=v.collide; p.CanTouch=v.touch; p.CustomPhysicalProperties=v.physical; p.CollisionGroup=v.group; p.Massless=v.massless end) end end
+  if cam and cam.Parent then pcall(function() cam.CameraType=saved.kind; cam.CameraSubject=saved.subject; cam.CFrame=saved.cframe end) end
+  if h.Parent then pcall(function()
+   h.WalkSpeed=saved.walk; h.AutoRotate=saved.rotate; h.PlatformStand=saved.platform
+   if h.Health>0 then h:ChangeState(Enum.HumanoidStateType.GettingUp) end
+  end) end
+  Action.restore=nil; Action.flinging=false
+ end
+ Action.restore=restore
+ local ok,err=xpcall(function()
+  if cam then cam.CameraType=Enum.CameraType.Scriptable end
+  h.AutoRotate=false; h.PlatformStand=true; h.WalkSpeed=180
+  for p in pairs(saved.parts) do
+   local body=p==r or p.Name=="Torso" or p.Name=="UpperTorso" or p.Name=="LowerTorso"
+   p.CanCollide=body
+   p.CanTouch=false
+   if body then p.CollisionGroup="Default"; p.Massless=false; p.CustomPhysicalProperties=PhysicalProperties.new(100,0,1,0,1) end
+  end
+  attachment=Instance.new("Attachment"); attachment.Name="LunyxFlingAttachment"; attachment.Parent=r
+  spin=Instance.new("AngularVelocity"); spin.Name="LunyxFlingSpin"; spin.Attachment0=attachment; spin.RelativeTo=Enum.ActuatorRelativeTo.World; spin.MaxTorque=math.huge; spin.AngularVelocity=Vector3.new(9000,4500,9000); spin.Parent=r
+  force=Instance.new("LinearVelocity"); force.Name="LunyxFlingForce"; force.Attachment0=attachment; force.RelativeTo=Enum.ActuatorRelativeTo.World; force.MaxForce=math.huge; force.VectorVelocity=Vector3.new(45,120,45); force.Parent=r
+  local offsets={Vector3.new(0,-1.2,0),Vector3.new(1.1,-.6,0),Vector3.new(-1.1,-.6,0),Vector3.new(0,-.6,1.1),Vector3.new(0,-.6,-1.1),Vector3.new(0,.3,0)}
+  local finish=os.clock()+2.4
+  local step=0
+  while alive and generation==Action.generation and os.clock()<finish and tr.Parent and r.Parent and h.Health>0 do
+   Run.PreSimulation:Wait()
+   if restored then break end
+   local targetCharacter=target.Character
+   local contact=targetCharacter and (targetCharacter:FindFirstChild("UpperTorso") or targetCharacter:FindFirstChild("Torso")) or tr
+   if not contact or not contact.Parent then break end
+   step+=1
+   local velocity=tr.AssemblyLinearVelocity
+   maxSpeed=math.max(maxSpeed,velocity.Magnitude)
+   maxDistance=math.max(maxDistance,(tr.Position-targetStart).Magnitude)
+   if step>12 and maxDistance>60 and maxSpeed>90 then break end
+   local predicted=contact.Position+velocity*math.min(.06,1/30)
+   local offset=offsets[(step-1)%#offsets+1]
+   r.CFrame=CFrame.new(predicted+offset)*CFrame.Angles(math.rad((step*70)%360),math.rad((step*37)%360),math.rad((step*55)%360))
+   local upward=step%2==0 and 160 or 90
+   force.VectorVelocity=Vector3.new(45,upward,45)
+   r.AssemblyAngularVelocity=spin.AngularVelocity
+   r.AssemblyLinearVelocity=force.VectorVelocity
+  end
+ end,debug.traceback)
+ restore()
+ task.wait(.2)
+ Action.lastResult={speed=maxSpeed,distance=maxDistance,completed=ok}
+ if not ok then return false,tostring(err):sub(1,150) end
+ if not alive or generation~=Action.generation then return false,"Fling cancelled." end
+ if maxDistance<15 and maxSpeed<70 then return false,"The target resisted the fling. The game can limit player physics." end
+ return true,string.format("Target moved %.0f studs. Peak speed %.0f.",maxDistance,maxSpeed)
+end
+local flingBatch=false
+local function flingPlayers(list)
+ if flingBatch or Action.flinging then note("Fling","A fling is already running.") return end
+ if #list==0 then note("Fling","No target is available.") return end
+ flingBatch=true
+ task.spawn(function()
+  local generation=Action.generation
+  local attempted=0
+  for _,p in ipairs(list) do
+   if not alive or generation~=Action.generation then break end
+   local ok,msg=strike(p)
+   if ok then attempted+=1 else note("Fling",msg) end
+  end
+  flingBatch=false
+  note("Fling",string.format("Finished %d attempt(s). The game can block flings.",attempted))
+ end)
+end
+button(T.troll,"Fling Seeker","",function()
+ local p=Players:FindFirstChild(It.Value)
+ if p and p~=me then flingPlayers({p}) else note("Fling","No other seeker is available.") end
+end)
+TrollDD=dropdown(T.troll,"Player",playerNames(),Sel.player,function(v) Sel.player=v; if PlayerDD then PlayerDD:Set(v,true) end end)
+button(T.troll,"Fling Players","Fling the selected player.",function()
+ local p=Players:FindFirstChild(Sel.player or "")
+ if p then flingPlayers({p}) else note("Fling","Select a player first.") end
+end)
+button(T.troll,"Fling All","One attempt per player.",function()
+ local list={}; for _,p in ipairs(Players:GetPlayers()) do if p~=me then table.insert(list,p) end end
+ flingPlayers(list)
+end)
+
+PlayerDD=dropdown(T.travel,"Player",playerNames(),Sel.player,function(v) Sel.player=v; if TrollDD then TrollDD:Set(v,true) end end)
+button(T.travel,"TP To Player","",function()
+ local p=Players:FindFirstChild(Sel.player or ""); local r=p and charRoot(p)
+ if r then tpCFrame(r.CFrame,p.DisplayName) else note("Travel","The player is unavailable.") end
+end)
+button(T.travel,"TP To Seeker","",function()
+ local p=Players:FindFirstChild(It.Value); local r=p and charRoot(p)
+ if r then tpCFrame(r.CFrame,"seeker") else note("Travel","No seeker is available.") end
+end)
+local function goSpawn(list,label)
+ if #list==0 then note("Travel","No spawn is available.") return end
+ tpCFrame(list[math.random(1,#list)].CFrame,label)
+end
+button(T.travel,"TP To Lobby","",function() goSpawn(lobbySpawns(),"lobby") end)
+button(T.travel,"TP To Map Spawn","",function() goSpawn(mapSpawns(),"map") end)
+button(T.travel,"TP To Seeker Spawn","",function()
+ local map=workspace:FindFirstChild("Map"); local p=firstPart(map and map:FindFirstChild("ItSpawn"))
+ if p then tpCFrame(p.CFrame,"seeker spawn") else note("Travel","The seeker spawn is unavailable.") end
+end)
+local tpIndex=0
+button(T.travel,"Next Map Teleporter","",function()
+ local f=D:FindFirstChild("Teleporters"); local list=f and f:GetChildren() or {}
+ if #list==0 then note("Travel","No teleporters are available.") return end
+ tpIndex=tpIndex%#list+1
+ local v=list[tpIndex]; local p=firstPart(v:IsA("ObjectValue") and v.Value or v)
+ if p then tpCFrame(p.CFrame,"teleporter") else note("Travel","The teleporter is unavailable.") end
+end)
+local savedPos
+button(T.travel,"Save Position","",function() local r=root(); if r then savedPos=r.CFrame; note("Travel","Position saved.") end end)
+button(T.travel,"Return To Saved Position","",function() if savedPos then tpCFrame(savedPos,"saved position") else note("Travel","Save a position first.") end end)
+button(T.travel,"Spectate Player","",function()
+ local p=Players:FindFirstChild(Sel.player or ""); local h=p and p.Character and p.Character:FindFirstChildOfClass("Humanoid")
+ if h and workspace.CurrentCamera then workspace.CurrentCamera.CameraSubject=h; note("Camera","Watching "..p.DisplayName..".") else note("Camera","The player is unavailable.") end
+end)
+button(T.travel,"Stop Spectating","",function() local h=hum(); if h and workspace.CurrentCamera then workspace.CurrentCamera.CameraSubject=h end end)
+
+toggle(T.player,"Change Walk Speed","",setSpeed)
+slider(T.player,"Walk Speed",16,100,24,1,function(v) S.ws=v; applyMovement() end)
+toggle(T.player,"Change Jump Power","",setJump)
+slider(T.player,"Jump Power",50,150,60,1,function(v) S.jp=v; applyMovement() end)
+toggle(T.player,"Infinite Jump","",function(v) S.infJump=v end)
+toggle(T.player,"Noclip","Walk through walls.",setNoclip)
+dropdown(T.player,"Lighting",{"Off","FullBright","Vice Sunset"},"Off",function(v) S.world=v; applyWorld() end)
+toggle(T.player,"Change FOV","",function(v) S.fovOn=v; applyFov() end)
+slider(T.player,"Field of View",50,120,70,1,function(v) S.fov=v; applyFov() end)
+
+local catalog=readCatalog()
+for _,spec in ipairs({{"Character","Characters"},{"Taunt","Taunts"},{"Pet","Pets"}}) do
+ local kind,title=spec[1],spec[2]
+ local names,costs={},{}
+ for _,row in ipairs(catalog[kind]) do table.insert(names,row[1]); costs[row[1]]=row[2] end
+ local cur=PlayerData:FindFirstChild(equippedKey[kind])
+ Sel[kind]=(cur and table.find(names,cur.Value)) and cur.Value or names[1]
+ T.shop:CreateSection({name=title})
+ local info=T.shop:CreateText({name="Selected Item",text=""})
+ local function update(v)
+  Sel[kind]=v
+  info:Set(v.."\n"..(owned(kind,v) and "Owned" or string.format("%d credits",costs[v] or 0)))
+ end
+ dropdown(T.shop,"Choose "..kind,names,Sel[kind],update)
+ update(Sel[kind])
+ button(T.shop,"Buy or Equip "..kind,"",function() buyAndEquip(kind,Sel[kind],costs[Sel[kind]] or 0); update(Sel[kind]) end)
+ toggle(T.shop,"Keep "..kind.." Equipped","",function(v)
+  if v and not owned(kind,Sel[kind]) then
+   note("Shop","Buy this item first.")
+   local c=Controls["Keep "..kind.." Equipped"]; if c then c:Set(false,true) end
+   Keep[kind]=false; return
+  end
+  Keep[kind]=v
+ end)
+end
+
+local Music={id=154157386,sound=nil,busy=false,sharedRoot=nil,sharedId=nil,generation=0}
+local function stopMusicLocal()
+ Music.generation+=1; Music.busy=false
+ if Music.sound then Music.sound:Destroy(); Music.sound=nil end
+end
+local function playMusic(localOnly)
+ if Music.busy then note("Music","The audio is still loading.") return end
+ local r=root()
+ if not r or not Music.id then note("Music","Enter an audio ID and wait for your character.") return end
+ if not localOnly and Music.sharedRoot==r then
+  note("Music",Music.sharedId==Music.id and "This song is already playing." or "Respawn before sharing another song.")
+  return
+ end
+ stopMusicLocal()
+ Music.busy=true
+ local generation=Music.generation
+ local s=Instance.new("Sound"); s.Name="LunyxMusic"; s.SoundId="rbxassetid://"..Music.id; s.Volume=1; s.Looped=true; s.Parent=r
+ Music.sound=s
+ task.spawn(function()
+  local failed=false
+  task.spawn(function()
+   local ok=pcall(function() game:GetService("ContentProvider"):PreloadAsync({s},function(_,result) if result==Enum.AssetFetchStatus.Failure then failed=true end end) end)
+   if not ok then failed=true end
+  end)
+  local deadline=os.clock()+12
+  repeat task.wait(.1) until s.IsLoaded or failed or os.clock()>deadline or not alive or generation~=Music.generation
+  if not alive or generation~=Music.generation then return end
+  Music.busy=false
+  if not s.IsLoaded or not s.Parent then
+   s:Destroy(); Music.sound=nil; note("Music","This audio could not load. It may be private or unavailable."); return
+  end
+  local ok,err=pcall(function()
+   if not localOnly then
+    R.Sound:FireServer(Music.id,{Name="LunyxSharedMusic",Parent=r,Pitch=1,Volume=1,Looped=true})
+    Music.sharedRoot=r; Music.sharedId=Music.id
+   end
+   s:Play()
+  end)
+  if ok then note("Music",localOnly and "Playing locally." or "Music sent. It loops until your character respawns.") else note("Music","Could not play the audio. "..tostring(err):sub(1,100)) end
+ end)
+end
+T.sound:CreateInput({name="Audio ID",value=tostring(Music.id),placeholder="Enter a Roblox audio ID",forgetState=true,callback=guard("Music",function(v)
+ local id=tonumber(tostring(v):match("%d+"))
+ if id and id>0 then Music.id=math.floor(id) else note("Music","Enter a valid audio ID.") end
+end)})
+button(T.sound,"Play Music","Loops for everyone. Respawn to end shared music.",function() playMusic(false) end)
+
+local themeInfo=T.themes:CreateText({name="Your Theme",text="Vice City\nPink sunsets and ocean blue."})
+local descriptions={Black="Dark neutral colors.",Vicemas="Purple and neon pink.",Red="Deep red accents.",Blue="Cool blue accents.",Yellow="Warm gold accents.",Grey="Soft neutral grey.",Christmas="Evergreen, festive red and warm white.",["Vice City"]="Pink sunsets and ocean blue."}
+local themeSelect=dropdown(T.themes,"Choose Theme",{"Vice City","Christmas","Vicemas","Blue","Red","Yellow","Grey","Black"},activeTheme,function(v)
+ setTheme(v); themeInfo:Set(v.."\n"..descriptions[v]); note("Theme",v.." applied.")
+end)
+local themeFile="LunyxHub-Theme.txt"
+button(T.themes,"Save Theme","Use this theme the next time you run the hub.",function()
+ if type(writefile)~="function" then note("Theme","This executor cannot save files.") return end
+ writefile(themeFile,activeTheme); note("Theme","Theme saved.")
+end)
+button(T.themes,"Reset Theme","",function()
+ themeSelect:Set("Vice City"); if type(writefile)=="function" then pcall(writefile,themeFile,"Vice City") end
+end)
+if type(isfile)=="function" and type(readfile)=="function" then
+ local ok,saved=pcall(function() if isfile(themeFile) then return readfile(themeFile) end end)
+ if ok and saved and Themes[saved] then themeSelect:Set(saved) end
+end
+Win.settings.toggleKeybind=Enum.KeyCode.RightShift
+local menuKey
+menuKey=T.misc:CreateKeybind({name="Menu Key",value=Enum.KeyCode.RightShift,isMenuToggle=true,forgetState=true,callback=function() end,onChanged=function(key)
+ if key.EnumType~=Enum.KeyCode or key==Enum.KeyCode.Unknown then
+  menuKey:Set(Win.settings.toggleKeybind,true)
+  note("Menu","Choose a keyboard key. Mouse buttons cannot open the menu.")
+  return
+ end
+ Win.settings.toggleKeybind=key
+ note("Menu","Menu key set to "..key.Name..".")
+end})
+keep(UIS.InputBegan:Connect(function(input,processed)
+ if not processed or not alive or Win.unloaded or Win._recordingKeybind or UIS:GetFocusedTextBox() then return end
+ if input.UserInputType==Enum.UserInputType.Keyboard and input.KeyCode==Win.settings.toggleKeybind and input.KeyCode~=Enum.KeyCode.Unknown then
+  Win:ToggleHide()
+ end
+end))
+T.misc:CreateText({name="Mobile",text="Use the window's hide button, then tap Lunyx to reopen it."})
+toggle(T.misc,"Anti AFK","",setAntiAfk)
+button(T.misc,"Unload Hub","",function() task.defer(function() if G.__Lunyx302Cleanup then G.__Lunyx302Cleanup() end end) end)
+
+local function onCharacter(char)
+ clearCharConns()
+ local h=char:WaitForChild("Humanoid",10)
+ if not h then return end
+ Move.ws0=S.speed and h.WalkSpeed or nil
+ Move.jp0=S.jump and h.JumpPower or nil
+ Move.ujp0=S.jump and h.UseJumpPower or nil
+ table.insert(charConns,h:GetPropertyChangedSignal("WalkSpeed"):Connect(applyMovement))
+ table.insert(charConns,h:GetPropertyChangedSignal("JumpPower"):Connect(applyMovement))
+ table.insert(charConns,char.DescendantAdded:Connect(function(d)
+  if S.noclip and d:IsA("BasePart") and NC.parts[d]==nil then NC.parts[d]=d.CanCollide end
+ end))
+ applyMovement()
+ if S.noclip then ncScan(char) end
+ if S.wins then
+  task.wait(1)
+  if S.wins then parkInLobby() end
+ end
+end
+keep(me.CharacterAdded:Connect(function(c) task.spawn(onCharacter,c) end))
+keep(me.CharacterRemoving:Connect(function() stopTween() end))
+if me.Character then task.spawn(onCharacter,me.Character) end
+keep(function() clearCharConns() end)
+
+keep(It:GetPropertyChangedSignal("Value"):Connect(refreshESP))
+keep(Running:GetPropertyChangedSignal("Value"):Connect(refreshESP))
+keep(SelectingIt:GetPropertyChangedSignal("Value"):Connect(function()
+ if S.pool and SelectingIt.Value then
+  task.delay(0.5,function() note("Seeker Pool",poolText()) end)
+ end
+end))
+keep(Players.PlayerRemoving:Connect(function(p)
+ dropESP(p)
+ task.defer(refreshPlayerList)
+end))
+keep(Players.PlayerAdded:Connect(function() task.defer(refreshPlayerList) end))
+
+every(0,function(dt)
+ if dt>0 then fps=fps*0.9+(1/dt)*0.1 end
+ applyFov()
+end)
+every(0.1,function() killTick() end)
+every(0.2,refreshESP)
+every(0.4,refreshCoinESP)
+every(0.5,function() if S.world~="Off" then applyWorld() end end)
+every(1,function()
+ StatusPara:Set(statusText())
+ PoolPara:Set(poolText())
+end)
+every(1.5,keepEquippedTick)
+
+local function Cleanup()
+ if not alive then return end
+ alive=false
+ Action.generation+=1
+ if Action.restore then Action.restore() end
+ setSpeed(false)
+ setJump(false)
+ Farm.gen+=1
+ stopTween()
+ for k in pairs(S) do
+  if type(S[k])=="boolean" then S[k]=false end
+ end
+ S.world="Off"
+ S.farm="Off"
+ winsBanner(false)
+ local r=root()
+ if r then r.Anchored=false end
+ setNoclip(false)
+ restoreLighting()
+ applyFov()
+ stopMusicLocal()
+ for p in pairs(ESP.map) do dropESP(p) end
+ for c,a in pairs(Coin.adorn) do a:Destroy() Coin.adorn[c]=nil end
+ if Move.ws0 then local h=hum() if h then h.WalkSpeed=Move.ws0 end end
+ if Move.jp0 then local h=hum() if h then h.UseJumpPower=Move.ujp0 h.JumpPower=Move.jp0 end end
+ wipe()
+ pcall(function() Win:Unload() end)
+ G.__Lunyx302Cleanup=nil
+ G.LunyxHSE=nil
+end
+G.__Lunyx302Cleanup=Cleanup
+G.LunyxHSE={Window=Win,State=S,Tabs=T,Controls=Controls,Coin=Coin,RefreshCoins=refreshCoinESP,TrackCoin=trackCoin,Fling=strike,FlingInfo=function() return Action.lastResult end,Music=Music,PlayMusic=playMusic,Cleanup=Cleanup,Themes=Themes,Theme=setTheme,Menu=menuKey,Shop=buyAndEquip,Targets=playerNames}
+keep(Run.Heartbeat:Connect(function() if Win.unloaded and alive then Cleanup() end end))
+
+T.home:Select()
+note(string.format("Lunyx Hub v%s",VERSION),"Ready. Use the menu key or tap Lunyx to open and close.")
+
+return "Lunyx Hub v3.0.1 loaded"
