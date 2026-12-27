@@ -1,0 +1,621 @@
+local G=getgenv()
+local VERSION="2.2.1"
+assert(game.GameId==9294074907,"Lunyx One Tap: join [FPS] One Tap before running this script.")
+if type(G.__LunyxOneTapCleanup)=="function" then pcall(G.__LunyxOneTapCleanup) end
+local Players=game:GetService("Players")
+local Run=game:GetService("RunService")
+local UIS=game:GetService("UserInputService")
+local CS=game:GetService("CollectionService")
+local RS=game:GetService("ReplicatedStorage")
+local me=Players.LocalPlayer
+local Rayfield=G.__LunyxGen2
+if not Rayfield then
+ local ok,result=pcall(function() return assert(loadstring(game:HttpGet("https://sirius.menu/gen2")))() end)
+ assert(ok and type(result)=="table","Rayfield Gen2 could not load: "..tostring(result))
+ Rayfield=result; G.__LunyxGen2=Rayfield
+end
+local C={pink=Color3.fromRGB(231,94,163),blue=Color3.fromRGB(91,207,224)}
+local Themes={
+ ["Vice City"]={WindowColor=ColorSequence.new(Color3.fromRGB(65,35,94),Color3.fromRGB(31,73,102)),ElementGradient=ColorSequence.new(Color3.fromRGB(79,49,109),Color3.fromRGB(45,79,111)),AccentColor=C.pink,AccentStroke=C.pink,SliderProgress=ColorSequence.new(C.pink,C.blue),TabBackground=ColorSequence.new(Color3.fromRGB(195,63,136),Color3.fromRGB(125,70,184)),FieldBackground=Color3.fromRGB(49,44,77),ElementTransparency=0,LiveAnimation=false},
+ Christmas={WindowColor=ColorSequence.new(Color3.fromRGB(22,64,47),Color3.fromRGB(60,33,40)),ElementGradient=ColorSequence.new(Color3.fromRGB(28,68,50)),AccentColor=Color3.fromRGB(225,82,91),AccentStroke=Color3.fromRGB(225,82,91),TabBackground=ColorSequence.new(Color3.fromRGB(155,46,58)),ElementTransparency=0,LiveAnimation=false},
+ Blue="cobalt",Red="ember",Grey="default",Vicemas="rose",Black={WindowColor=ColorSequence.new(Color3.fromRGB(14,14,18)),ElementGradient=ColorSequence.new(Color3.fromRGB(30,30,36)),AccentColor=Color3.fromRGB(145,150,169),LiveAnimation=false},
+ Yellow={WindowColor=ColorSequence.new(Color3.fromRGB(48,43,24)),ElementGradient=ColorSequence.new(Color3.fromRGB(67,58,34)),AccentColor=Color3.fromRGB(220,185,65),AccentStroke=Color3.fromRGB(220,185,65),LiveAnimation=false},
+}
+local W=Rayfield:CreateWindow({name="Lunyx Hub - One Tap v"..VERSION,subtitle="One Tap",icon=0,showIcon=0,showName="Lunyx",sidebarLayout=not UIS.TouchEnabled,theme=Themes["Vice City"],configuration={autoSave=false,autoLoad=false}})
+if W.topbarIcon then W.topbarIcon.Visible=false end
+if W.collapsedIcon then W.collapsedIcon.Visible=false end
+local alive=true
+local connections={}
+local function conn(signal,callback) local c=signal:Connect(callback); table.insert(connections,c); return c end
+local lastNote={}
+local function notify(title,text)
+ if not alive or W.unloaded then return end
+ local k=title..text; local now=os.clock()
+ if lastNote[k] and now-lastNote[k]<1 then return end
+ lastNote[k]=now; W:Notify({title=title,content=text,duration=4})
+end
+local function guarded(name,callback)
+ return function(...)
+  local ok,err=pcall(callback,...)
+  if not ok then notify(name,tostring(err):sub(1,180)) end
+ end
+end
+local CFG={aimbot=false,alwaysStick=false,mode="Always On",smoothness=45,bone="Head",fovLimit=false,fovRadius=250,showFov=false,wallCheck=true,includeBots=true,esp=false,espNames=true,espColor=Color3.fromRGB(244,104,163),espTransparency=.6,trigger=false,triggerDelay=.08}
+local state={target=nil,paused=true,focused=true,busy=false,lastTrigger=0,shots=0,started=os.clock(),lastError=0,status="Off",backend="Camera"}
+local tabs={}
+for _,row in ipairs({{"Home",10723407389},{"Aimbot",10709818534},{"Triggerbot",10723406165},{"ESP",10723346959},{"Rewards",10723396402},{"Loadout",10734952036},{"Shop",10734952273},{"Settings",10734950309}}) do
+ tabs[row[1]]=W:CreateTab({name=row[1],icon=row[2]})
+end
+local controls={}
+local function toggle(tab,name,description,initial,callback)
+ local control=tabs[tab]:CreateToggle({name=name,description=description,value=initial,forgetState=true,callback=guarded(name,callback)})
+ controls[name]=control; return control
+end
+local function slider(tab,name,min,max,value,step,callback)
+ local control=tabs[tab]:CreateSlider({name=name,range={min,max},value=value,increment=step,forgetState=true,callback=guarded(name,callback)})
+ controls[name]=control; return control
+end
+local function dropdown(tab,name,options,value,callback)
+ local control=tabs[tab]:CreateDropdown({name=name,options=options,value=value,forgetState=true,callback=guarded(name,function(v) callback(type(v)=="table" and v[1] or v) end)})
+ controls[name]=control; return control
+end
+local actions={}
+local function button(tab,name,description,callback)
+ actions[name]=callback
+ return tabs[tab]:CreateButton({name=name,description=description,callback=guarded(name,callback)})
+end
+local function find(root,...)
+ for _,name in ipairs({...}) do root=root and root:FindFirstChild(name) end
+ return root
+end
+local function gi() return me.PlayerGui:FindFirstChild("Game Interface") end
+local function activeCharacter()
+ local c=me.Character; local h=c and c:FindFirstChildOfClass("Humanoid")
+ if not c or not h or h.Health<=0 then return false end
+ if c:GetAttribute("deployed")~=nil then return c:GetAttribute("deployed")==true end
+ local hud=find(gi(),"FightHud")
+ return hud and hud.Visible or false
+end
+local function gameFocused()
+ local check=iswindowactive or isrbxactive
+ if type(check)=="function" then local ok,focused=pcall(check); if ok then return focused end end
+ return state.focused
+end
+local function blocked()
+ if UIS:GetFocusedTextBox() then return true,"Typing" end
+ if not activeCharacter() then return true,"Deploy to start aiming" end
+ if not W.hidden and not CFG.alwaysStick then return true,"Hide Lunyx with the menu key" end
+ local g=gi()
+ for _,name in ipairs({"Inventory","Store","DailyRewards","Level Rewards","Battlepass","Playtime","Settings","CaseOpening","Deathscreen"}) do
+  local f=g and g:FindFirstChild(name)
+  if f and f:IsA("GuiObject") and f.Visible then return true,"Close the game menu" end
+ end
+ local cam=workspace.CurrentCamera
+ if cam and W.hidden and W.collapsedInteract and W.collapsedInteract.Visible then
+  local mouse=UIS:GetMouseLocation()-game:GetService("GuiService"):GetGuiInset()
+  local p,s=W.main.AbsolutePosition,W.main.AbsoluteSize
+  if mouse.X>=p.X and mouse.Y>=p.Y and mouse.X<=p.X+s.X and mouse.Y<=p.Y+s.Y then return true,"Move the cursor away from the Lunyx button" end
+ end
+ return false
+end
+local function held()
+ if CFG.alwaysStick or CFG.mode=="Always On" then return true end
+ return UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
+end
+local models={}
+local visuals={}
+local parent=me.PlayerGui
+if type(gethui)=="function" then local ok,result=pcall(gethui); if ok and typeof(result)=="Instance" then parent=result end end
+local folder=Instance.new("Folder"); folder.Name="LunyxOneTapESP"; folder.Parent=parent
+local function drop(model)
+ local v=visuals[model]
+ if v then v.hl:Destroy(); v.billboard:Destroy(); visuals[model]=nil end
+end
+local function track(model)
+ if model:IsA("Model") then models[model]=true end
+end
+for _,model in ipairs(CS:GetTagged("Character")) do track(model) end
+conn(CS:GetInstanceAddedSignal("Character"),track)
+conn(CS:GetInstanceRemovedSignal("Character"),function(model)
+ models[model]=nil; drop(model)
+ if state.target==model then state.target=nil end
+end)
+local function valid(model)
+ if not model or not models[model] or model==me.Character or not model:IsDescendantOf(workspace) then return false end
+ if model:GetAttribute("deployed")==false or model:GetAttribute("Ragdoll")==true or model:FindFirstChildOfClass("ForceField") then return false end
+ if not CFG.includeBots and not Players:GetPlayerFromCharacter(model) then return false end
+ local hum=model:FindFirstChildOfClass("Humanoid")
+ return hum~=nil and hum.Health>0 and model:FindFirstChild("HumanoidRootPart")~=nil
+end
+local function bone(model)
+ if not model then return end
+ return model:FindFirstChild(CFG.bone) or model:FindFirstChild("UpperTorso") or model:FindFirstChild("Torso") or model:FindFirstChild("HumanoidRootPart")
+end
+local function rayParams()
+ local p=RaycastParams.new(); p.FilterType=Enum.RaycastFilterType.Exclude
+ local exclude={}
+ if me.Character then table.insert(exclude,me.Character) end
+ if workspace.CurrentCamera then table.insert(exclude,workspace.CurrentCamera) end
+ local effects=workspace:FindFirstChild("Effects"); if effects then table.insert(exclude,effects) end
+ p.FilterDescendantsInstances=exclude
+ return p
+end
+local function visible(model,point,cam)
+ if not CFG.wallCheck then return true end
+ local hit=workspace:Raycast(cam.CFrame.Position,point-cam.CFrame.Position,rayParams())
+ return not hit or hit.Instance:IsDescendantOf(model)
+end
+local function choose(cam)
+ local center=cam.ViewportSize/2
+ local best,distance=nil,math.huge
+ for model in pairs(models) do
+  if valid(model) then
+   local b=bone(model)
+   if b then
+    local v,onScreen=cam:WorldToViewportPoint(b.Position)
+    if onScreen and v.Z>0 then
+     local d=(Vector2.new(v.X,v.Y)-center).Magnitude
+     if d<distance and (not CFG.fovLimit or d<=CFG.fovRadius) and visible(model,b.Position,cam) then best=model; distance=d end
+    end
+   end
+  end
+ end
+ return best
+end
+local function updateTarget(cam)
+ if not CFG.aimbot then state.target=nil; return end
+ if CFG.alwaysStick and valid(state.target) and bone(state.target) then return state.target end
+ local nextTarget=choose(cam)
+ if nextTarget~=state.target then state.mouseRemainder=Vector2.zero end
+ state.target=nextTarget
+ return state.target
+end
+local function refreshESP()
+ local root=me.Character and me.Character:FindFirstChild("HumanoidRootPart")
+ for model in pairs(models) do
+  if CFG.esp and valid(model) then
+   local b=model:FindFirstChild("Head") or bone(model)
+   if b then
+    local v=visuals[model]
+    if not v then
+     local h=Instance.new("Highlight"); h.DepthMode=Enum.HighlightDepthMode.AlwaysOnTop; h.Parent=folder
+     local bb=Instance.new("BillboardGui"); bb.Size=UDim2.fromOffset(190,38); bb.AlwaysOnTop=true; bb.StudsOffset=Vector3.new(0,2,0); bb.Parent=folder
+     local text=Instance.new("TextLabel"); text.Size=UDim2.fromScale(1,1); text.BackgroundTransparency=1; text.Font=Enum.Font.GothamMedium; text.TextSize=12; text.TextColor3=Color3.new(1,1,1); text.TextStrokeTransparency=.3; text.Parent=bb
+     v={hl=h,billboard=bb,text=text}; visuals[model]=v
+    end
+    v.hl.Adornee=model; v.hl.FillColor=CFG.espColor; v.hl.OutlineColor=CFG.espColor; v.hl.FillTransparency=CFG.espTransparency
+    v.billboard.Adornee=b; v.billboard.Enabled=CFG.espNames
+    local p=Players:GetPlayerFromCharacter(model)
+    v.text.Text=(p and p.DisplayName or model.Name)..(p and "" or " [Bot]")..(root and string.format("\n%d studs",(root.Position-b.Position).Magnitude) or "")
+   end
+  else drop(model) end
+ end
+ for model in pairs(visuals) do if not models[model] or not model.Parent then drop(model) end end
+end
+local overlay=Instance.new("ScreenGui"); overlay.Name="LunyxOneTapFOV"; overlay.ResetOnSpawn=false; overlay.IgnoreGuiInset=true; overlay.DisplayOrder=40; overlay.Parent=parent
+local circle=Instance.new("Frame"); circle.BackgroundTransparency=1; circle.AnchorPoint=Vector2.new(.5,.5); circle.Position=UDim2.fromScale(.5,.5); circle.Size=UDim2.fromOffset(300,300); circle.Visible=false; circle.Parent=overlay
+local corner=Instance.new("UICorner"); corner.CornerRadius=UDim.new(1,0); corner.Parent=circle
+local line=Instance.new("UIStroke"); line.Color=C.pink; line.Thickness=1.3; line.Transparency=.2; line.Parent=circle
+local function underCrosshair(cam)
+ local vp=cam.ViewportSize/2
+ local ray=cam:ViewportPointToRay(vp.X,vp.Y)
+ local hit=workspace:Raycast(ray.Origin,ray.Direction*3000,rayParams())
+ local part=hit and hit.Instance
+ while part and part~=workspace do
+  if models[part] and valid(part) then return part end
+  part=part.Parent
+ end
+end
+local function aimStep(current,point,dt,manual)
+ local offset=point-current.Position
+ if offset.Magnitude<=.05 then return current end
+ dt=math.min(dt,.05)
+ local alpha=1-math.exp(-dt/(.035+.65*CFG.smoothness/100))
+ local manualRate=manual/(math.max(dt,1/240)*60)
+ if manualRate>1 then alpha*=math.max(.25,1/(1+manualRate*.15)) end
+ local angle=math.acos(math.clamp(current.LookVector:Dot(offset.Unit),-1,1))
+ if angle>.001 then alpha=math.min(alpha,math.rad(220)*dt/angle) end
+ local goal=CFrame.lookAt(current.Position,point,current.UpVector)
+ return current:Lerp(goal,math.clamp(alpha,0,1))
+end
+local weaponClient
+local function resolveWeapon()
+ if weaponClient then return weaponClient end
+ local module=find(me.PlayerScripts,"Start","Game","WeaponClient")
+ if module then
+  local ok,value=pcall(require,module)
+  if ok and type(value)=="table" and type(value.fire)=="function" then weaponClient=value end
+ end
+ return weaponClient
+end
+local function shoot()
+ if state.firing then return end
+ state.firing=true
+ task.spawn(function()
+  if not alive then state.firing=false; return end
+  local native=weaponClient
+  local ok,err
+  if native then ok,err=pcall(native.fire)
+  elseif type(mouse1click)=="function" and gameFocused() then ok,err=pcall(mouse1click)
+  else ok=false; err="Fire input is unavailable." end
+  state.firing=false
+  if ok then state.shots+=1 else notify("Triggerbot",tostring(err):sub(1,120)) end
+ end)
+end
+local function aimFrame(dt)
+ local cam=workspace.CurrentCamera
+ if not cam then return end
+ local pause,reason=blocked()
+ state.paused=pause
+ circle.Visible=CFG.showFov
+ circle.Size=UDim2.fromOffset(CFG.fovRadius*2,CFG.fovRadius*2)
+ if state.target and not valid(state.target) then state.target=nil end
+ if state.paused then state.status=reason; return end
+ state.status=CFG.aimbot and "Looking for a target" or "Off"
+ if CFG.aimbot and held() then
+  local target=updateTarget(cam)
+  local b=bone(target)
+  if b and visible(target,b.Position,cam) then
+   state.status="Following "..target.Name
+   if type(mousemoverel)=="function" and not state.mouseUnavailable and gameFocused() and W.hidden and UIS.MouseBehavior~=Enum.MouseBehavior.Default then
+    state.backend="Mouse"
+    local position=cam:WorldToViewportPoint(b.Position)
+    local center=cam.ViewportSize/2
+    local delta=Vector2.new(position.X,position.Y)-center
+    if position.Z<=0 then
+     local relative=cam.CFrame:VectorToObjectSpace((b.Position-cam.CFrame.Position).Unit)
+     delta=Vector2.new(math.deg(math.atan2(relative.X,-relative.Z))*2.5,-math.deg(math.asin(math.clamp(relative.Y,-1,1)))*2.5)
+    end
+    local elapsed=math.min(dt,.05)
+    local response=CFG.alwaysStick and (.025+.25*CFG.smoothness/100) or (.035+.45*CFG.smoothness/100)
+    local alpha=1-math.exp(-elapsed/response)
+    local step=delta*alpha
+    local limit=8*elapsed*60
+    if step.Magnitude>limit then step=step.Unit*limit end
+    local wanted=step+(state.mouseRemainder or Vector2.zero)
+    local dx,dy=math.round(wanted.X),math.round(wanted.Y)
+    state.mouseRemainder=wanted-Vector2.new(dx,dy)
+    if dx~=0 or dy~=0 then
+     state.lastMouse={x=dx,y=dy}
+     local ok=pcall(mousemoverel,dx,dy)
+     if not ok then
+      state.mouseUnavailable=true; state.backend="Camera"
+      cam.CFrame=aimStep(cam.CFrame,b.Position,dt,UIS:GetMouseDelta().Magnitude)
+     end
+    end
+   else
+    state.backend="Camera"
+    state.mouseRemainder=Vector2.zero
+    cam.CFrame=aimStep(cam.CFrame,b.Position,dt,UIS:GetMouseDelta().Magnitude)
+   end
+  elseif target then state.status="Target is behind cover"
+  end
+ elseif not CFG.alwaysStick then state.target=nil end
+ if CFG.trigger and W.hidden and gameFocused() and os.clock()-state.lastTrigger>=CFG.triggerDelay then
+  local hit=underCrosshair(cam)
+  if hit and (not CFG.aimbot or not CFG.alwaysStick or not state.target or hit==state.target) then
+   state.lastTrigger=os.clock(); shoot()
+  end
+ end
+end
+local renderName="LunyxOneTapAssist"
+Run:BindToRenderStep(renderName,Enum.RenderPriority.Last.Value+1,function(dt)
+ if not alive or W.unloaded then return end
+ local ok,err=pcall(aimFrame,dt)
+ if not ok and os.clock()-state.lastError>4 then state.lastError=os.clock(); notify("Aim",tostring(err):sub(1,160)) end
+end)
+local session=tabs.Home:CreateText({name="Your Session",text="Loading"})
+local aimStatus=tabs.Aimbot:CreateText({name="Aim Status",text="Deploy to start aiming"})
+tabs.Home:CreateText({name="How to use",text="Deploy in the game, enable a feature, then hide Lunyx with Right Shift. Aim and auto fire pause while a menu is open."})
+toggle("Aimbot","Enable Aimbot","",false,function(v) CFG.aimbot=v; if not v then state.target=nil elseif not activeCharacter() then notify("Aimbot","Press Deploy, then hide Lunyx to aim.") end end)
+toggle("Aimbot","Always Stick Aimbot","Keeps the chosen target. No need to hold the aim button.",false,function(v) CFG.alwaysStick=v; if not v then state.target=nil end; if v and not CFG.aimbot then notify("Aimbot","Enable Aimbot to use target lock.") end end)
+dropdown("Aimbot","Aim Mode",{"Hold Right Mouse","Always On"},CFG.mode,function(v) CFG.mode=v end)
+slider("Aimbot","Smoothness",1,100,CFG.smoothness,1,function(v) CFG.smoothness=v end)
+tabs.Aimbot:CreateText({name="Smooth camera",text="Higher smoothness follows more slowly. Moving the mouse reduces the pull so you can look around."})
+dropdown("Aimbot","Aim Part",{"Head","Torso","HumanoidRootPart"},CFG.bone,function(v) CFG.bone=v end)
+toggle("Aimbot","Wall Check","Aim only when the target is visible.",true,function(v) CFG.wallCheck=v end)
+toggle("Aimbot","Include Bots","",true,function(v) CFG.includeBots=v; if state.target and not valid(state.target) then state.target=nil end; refreshESP() end)
+toggle("Aimbot","Use Aim FOV","Only acquire targets inside the aim radius.",false,function(v) CFG.fovLimit=v end)
+toggle("Aimbot","Show FOV Circle","",false,function(v) CFG.showFov=v end)
+slider("Aimbot","FOV Radius",20,500,250,5,function(v) CFG.fovRadius=v end)
+button("Aimbot","Release Target","Choose again on the next aim update.",function() state.target=nil end)
+toggle("Triggerbot","Enable Triggerbot","Fires only when the crosshair ray hits a live target.",false,function(v)
+ if v and not resolveWeapon() and type(mouse1click)~="function" then notify("Triggerbot","The weapon input is not ready."); task.defer(function() controls["Enable Triggerbot"]:Set(false,true) end); CFG.trigger=false; return end
+ CFG.trigger=v
+end)
+slider("Triggerbot","Fire Delay (ms)",40,500,80,10,function(v) CFG.triggerDelay=v/1000 end)
+toggle("ESP","Enable ESP","",false,function(v) CFG.esp=v; refreshESP() end)
+toggle("ESP","Names and Distance","",true,function(v) CFG.espNames=v; refreshESP() end)
+slider("ESP","Fill Transparency",0,100,60,1,function(v) CFG.espTransparency=v/100; refreshESP() end)
+tabs.ESP:CreateColorPicker({name="ESP Color",color=CFG.espColor,forgetState=true,callback=guarded("ESP Color",function(v) CFG.espColor=v; refreshESP() end)})
+local modules={}
+local function native(name)
+ local start=me.PlayerScripts:FindFirstChild("Start")
+ local path=find(start,"Game","Interface","MainFrames")
+ local module=path and path:FindFirstChild(name)
+ if not module then error("The game interface is not ready. Try again shortly.") end
+ if not modules[module] then modules[module]=require(module) end
+ return modules[module]
+end
+local function data()
+ local module=find(me.PlayerScripts,"Start","Backend","DataClient")
+ if not module then return end
+ local ok,result=pcall(function() return require(module).getData() end)
+ if ok and result then return result.Data or result end
+end
+local function template(o,root)
+ while o and o~=root do
+  if o:IsA("UIComponent") or o.Name:lower():find("template",1,true) then return true end
+  o=o.Parent
+ end
+ return false
+end
+local function labelText(b)
+ if b:IsA("TextButton") and b.Text~="" then return b.Text end
+ local label=b:FindFirstChildWhichIsA("TextLabel",true)
+ return label and label.Text or ""
+end
+local function fireButton(b)
+ if not b or not b:IsA("GuiButton") then return false,"Button unavailable." end
+ if type(firesignal)~="function" then return false,"This executor does not support GUI activation." end
+ local signal=b.Activated
+ if type(getconnections)=="function" then
+  local ok,list=pcall(getconnections,signal)
+  if ok and #list==0 then
+   local ok2,other=pcall(getconnections,b.MouseButton1Click)
+   if ok2 and #other>0 then signal=b.MouseButton1Click else return false,"The button is not ready." end
+  end
+ end
+ local ok,err=pcall(firesignal,signal)
+ return ok,ok and nil or tostring(err)
+end
+local function job(name,callback)
+ if state.busy then notify(name,"Another game action is still running.") return end
+ state.busy=true
+ task.spawn(function()
+  local ok,err=pcall(callback)
+  state.busy=false
+  if not ok then notify(name,tostring(err):sub(1,180)) end
+ end)
+end
+local function claimCount(d)
+ local n=0
+ if d then for _,key in ipairs({"dailyRewardClaims","levelRewardClaims","playtimeRewardClaims","battlepassClaims"}) do if type(d[key])=="table" then for _ in pairs(d[key]) do n+=1 end end end end
+ if d then for _,key in ipairs({"dailyQuests","hourlyQuests"}) do if type(d[key])=="table" then for _,quest in pairs(d[key]) do if type(quest)=="table" and quest.claimed then n+=1 end end end end end
+ return n
+end
+local function readyClaims(root)
+ local result={}
+ if not root then return result end
+ for _,b in ipairs(root:QueryDescendants("GuiButton")) do
+  if (b.Name=="Claim" or b.Name=="Deploy") and b.Visible and b.Active and not template(b,root) then
+   local text=labelText(b):lower():gsub("<[^>]+>",""):match("^%s*(.-)%s*$")
+   local bar=find(b.Parent,"Bar","InnerBar")
+   local complete=not bar or not bar:IsA("GuiObject") or bar.Size.X.Scale>=.999
+   if complete and (text=="claim" or text=="claim!" or text=="collect") then table.insert(result,b) end
+  end
+ end
+ return result
+end
+local function claim(name,open,roots)
+ job(name,function()
+  open(); task.wait(.35)
+  local containers=roots()
+  local before=claimCount(data())
+  local sent,confirmed=0,0
+  for _,root in ipairs(containers) do
+   for _,b in ipairs(readyClaims(root)) do
+    if not alive then return end
+    local text=labelText(b):lower():gsub("<[^>]+>",""):match("^%s*(.-)%s*$")
+    if b.Parent and (text=="claim" or text=="claim!" or text=="collect") then
+     local ok=fireButton(b)
+     if ok then
+      sent+=1; task.wait(.18)
+      if not b.Parent or labelText(b):lower()=="claimed" then confirmed+=1 end
+     end
+    end
+   end
+  end
+  task.wait(.4)
+  confirmed=math.max(confirmed,math.max(0,claimCount(data())-before))
+  if sent==0 then notify(name,"No rewards are ready to claim.")
+  elseif confirmed>0 then notify(name,string.format("Claimed %d reward(s).",confirmed))
+  else notify(name,string.format("Sent %d claim request(s). Waiting for game confirmation.",sent)) end
+ end)
+end
+local function panel(name)
+ local p=gi() and gi():FindFirstChild(name)
+ assert(p,"The game menu is not ready.")
+ p.Visible=true; return p
+end
+local function deploy()
+ if activeCharacter() then notify("Deploy","You are already in the match.") return end
+ local ok,err=fireButton(find(gi(),"MainHud","Deploy")); if not ok then notify("Deploy",err) else W:Hide() end
+end
+button("Home","Deploy","Join the current match.",deploy)
+button("Aimbot","Deploy","",deploy)
+button("Rewards","Claim Daily Rewards","",function()
+ claim("Daily Rewards",function() native("DailyRewardsInterface").open() end,function() local p=find(gi(),"DailyRewards","Main","Frame","Main"); return p and {p} or {} end)
+end)
+button("Rewards","Claim Level Rewards","",function()
+ claim("Level Rewards",function() panel("Level Rewards") end,function() local p=find(gi(),"Level Rewards","Main","Frame","Rewards"); return p and {p} or {} end)
+end)
+button("Rewards","Claim Daily and Hourly Quests","",function()
+ claim("Quests",function() end,function()
+  local root=find(gi(),"QuestData","Quest_Frame"); local t={}
+  for _,name in ipairs({"DailyQuests","HourlyQuests"}) do local p=root and root:FindFirstChild(name); if p then table.insert(t,p) end end
+  return t
+ end)
+end)
+button("Rewards","Claim Playtime Rewards","",function()
+ claim("Playtime",function() panel("Playtime") end,function() local p=find(gi(),"Playtime","Main","Frame","Rewards","Frame"); return p and {p} or {} end)
+end)
+button("Rewards","Claim Pass Rewards","",function()
+ claim("Pass Rewards",function() panel("Battlepass") end,function() local p=find(gi(),"Battlepass","Main","Main","Pass"); return p and {p} or {} end)
+end)
+tabs.Rewards:CreateText({name="Available rewards",text="Only claimable rewards are selected. Locked rewards, templates and Robux buttons are skipped."})
+local category="Primary"
+dropdown("Loadout","Weapon Type",{"Primary","Secondary","Knife"},category,function(v) category=v end)
+local rarity={Common=1,Uncommon=2,Rare=3,Epic=4,Legendary=5,Mythical=6,Limited=7}
+local function equipBest()
+ job("Loadout",function()
+  local inv=native("InventoryInterface")
+  inv.open()
+  local render=({Primary="renderSnipers",Secondary="renderPistols",Knife="renderKnives"})[category]
+  assert(type(inv[render])=="function","This weapon category is unavailable.")
+  inv[render](); task.wait(.25)
+  local root=find(gi(),"Inventory","Main","Folder","Inventory","Inventory")
+  assert(root,"The inventory is not ready.")
+  local best,bestScore,bestName=nil,-1,nil
+  for _,row in ipairs(root:GetChildren()) do
+   if row:IsA("GuiObject") and not template(row,root) then
+    local item=row:FindFirstChild("Item") or row
+    local equip=item:FindFirstChild("Equip")
+    local rar=item:FindFirstChild("Rarity")
+    local name=row:GetAttribute("WeaponName") or row:GetAttribute("KnifeName")
+    local nl=item:FindFirstChild("WeaponName")
+    name=name or (nl and nl.Text)
+    if equip and equip:IsA("GuiButton") and rar and name then
+     local score=rarity[rar.Text] or 0
+     if score>bestScore then best=equip; bestScore=score; bestName=name end
+    end
+   end
+  end
+  if not best then notify("Loadout","No owned weapons were found in this category.") return end
+  local key=({Primary="primaryWeapon",Secondary="secondaryWeapon",Knife="currentKnife"})[category]
+  local d=data()
+  if d and d[key]==bestName then notify("Loadout",bestName.." is already equipped.") return end
+  local ok,err=fireButton(best); assert(ok,err)
+  local deadline=os.clock()+2
+  repeat task.wait(.1); d=data() until not alive or (d and d[key]==bestName) or os.clock()>deadline
+  notify("Loadout",d and d[key]==bestName and "Equipped "..bestName.."." or "Equip request sent. Waiting for the game.")
+ end)
+end
+button("Loadout","Equip Best Weapon","Chooses the highest rarity you own in the selected category.",equipBest)
+local selectedCase
+local caseDropdown
+local function caseList()
+ local root=find(gi(),"Store","Main","Frames","Cases","ScrollingFrame")
+ local list={}
+ if root then for _,row in ipairs(root:GetChildren()) do
+  if row:IsA("GuiObject") and row.Visible and not template(row,root) then
+   local item=row:FindFirstChild("Item"); local money=item and item:FindFirstChild("Money")
+   if item and item:IsA("GuiButton") and money and money.Text:find("%d") then table.insert(list,row.Name) end
+  end
+ end end
+ table.sort(list); return list
+end
+local function refreshCases()
+ local list=caseList()
+ if #list==0 then list={"Open the game shop, then refresh"} end
+ if not selectedCase or not table.find(list,selectedCase) then selectedCase=list[1] end
+ if caseDropdown then caseDropdown:Refresh(list); caseDropdown:Set(selectedCase,true) end
+ return list
+end
+local function buyCase()
+ job("Case",function()
+  local caseName=selectedCase
+  local caseModule=find(RS,"Common","Managers","CaseManager")
+  assert(caseModule,"Case information is unavailable.")
+  local interfaceModule=find(me.PlayerScripts,"Start","Game","Interface","MainFrames","StoreInterface","_Cases")
+  assert(interfaceModule,"The case interface is not ready.")
+  local caseInterface=require(interfaceModule)
+  if caseInterface.getState()~="free" then notify("Case","Wait for the current case opening to finish."); return end
+  local info=require(caseModule).getCase(caseName)
+  assert(info and type(info.money)=="number","Select a case that can be bought with game cash.")
+  local d=data(); assert(d,"Your game data is not ready.")
+  if (d.money or 0)<info.money then notify("Case",string.format("You need $%d. You have $%d.",info.money,d.money or 0)); return end
+  panel("Store")
+  local ok,err=fireButton(find(gi(),"Store","Main","Tabs","Cases")); assert(ok,err); task.wait(.2)
+  local row=find(gi(),"Store","Main","Frames","Cases","ScrollingFrame",caseName)
+  assert(row and row.Visible,"This case is not available in the game shop.")
+  ok,err=fireButton(row:FindFirstChild("Item")); assert(ok,err)
+  local deadline=os.clock()+3
+  repeat task.wait(.1) until not alive or (gi() and gi().CaseOpening.Visible) or os.clock()>deadline
+  assert(alive and gi().CaseOpening.Visible,"The case menu did not open.")
+  local buy=find(gi(),"CaseOpening","Main","Cases","BuyMoney","1")
+  assert(buy and buy.Visible,"The cash purchase button is unavailable.")
+  local ownedBefore=(d.cases or {})[caseName] or 0
+  ok,err=fireButton(buy); assert(ok,err)
+  deadline=os.clock()+3
+  repeat task.wait(.1); d=data() until not alive or (d and ((d.cases or {})[caseName] or 0)>ownedBefore) or os.clock()>deadline
+  if not alive then return end
+  local ownedNow=d and ((d.cases or {})[caseName] or 0) or 0
+  if ownedNow<=ownedBefore then notify("Case","The purchase has not been confirmed. Check the case menu before trying again."); return end
+  local open=find(gi(),"CaseOpening","Main","Cases","Open")
+  assert(open and open.Visible,"The case was bought. Use Open Case in the game menu to open it.")
+  ok,err=fireButton(open); assert(ok,err)
+  deadline=os.clock()+3
+  repeat task.wait(.1); d=data() until not alive or caseInterface.getState()~="free" or (d and ((d.cases or {})[caseName] or 0)<ownedNow) or os.clock()>deadline
+  if alive then
+   local started=caseInterface.getState()~="free" or (d and ((d.cases or {})[caseName] or 0)<ownedNow)
+   notify("Case",started and "Opening one "..caseName.."." or "The case was bought. Its opening has not been confirmed yet.")
+  end
+ end)
+end
+local initialCases=refreshCases()
+caseDropdown=dropdown("Shop","Case",initialCases,selectedCase,function(v) selectedCase=v end)
+button("Shop","Refresh Cases","Read the current cash cases from the game shop.",function()
+ job("Shop",function()
+  panel("Store"); fireButton(find(gi(),"Store","Main","Tabs","Cases")); task.wait(.3); refreshCases(); notify("Shop","Case list refreshed.")
+ end)
+end)
+button("Shop","Buy and Open One Case","Uses game cash for one selected case.",buyCase)
+dropdown("Settings","Theme",{"Vice City","Christmas","Vicemas","Blue","Red","Yellow","Grey","Black"},"Vice City",function(name) W:ChangeTheme("default"); W:ChangeTheme(Themes[name]) end)
+W.settings.toggleKeybind=Enum.KeyCode.RightShift
+local menuKey
+menuKey=tabs.Settings:CreateKeybind({name="Menu Key",value=Enum.KeyCode.RightShift,isMenuToggle=true,forgetState=true,callback=function() end,onChanged=function(key)
+ if key.EnumType~=Enum.KeyCode or key==Enum.KeyCode.Unknown then menuKey:Set(W.settings.toggleKeybind,true); notify("Menu","Choose a keyboard key."); return end
+ W.settings.toggleKeybind=key
+end})
+conn(UIS.InputBegan,function(input,processed)
+ if processed and alive and not W.unloaded and not W._recordingKeybind and not UIS:GetFocusedTextBox() and input.UserInputType==Enum.UserInputType.Keyboard and input.KeyCode==W.settings.toggleKeybind then W:ToggleHide() end
+end)
+local viewportConnection
+local function fit()
+ local cam=workspace.CurrentCamera
+ if not cam then return end
+ local v=cam.ViewportSize
+ W.size=UDim2.fromOffset(math.min(685,math.max(280,v.X-24)),math.min(500,math.max(230,v.Y-80)))
+ if not W.hidden then W.main.Size=W.size end
+end
+local function bindViewport()
+ if viewportConnection then viewportConnection:Disconnect() end
+ local cam=workspace.CurrentCamera
+ if cam then viewportConnection=cam:GetPropertyChangedSignal("ViewportSize"):Connect(fit) end
+ fit()
+end
+bindViewport(); conn(workspace:GetPropertyChangedSignal("CurrentCamera"),bindViewport)
+conn(me.CharacterRemoving,function() state.target=nil end)
+conn(UIS.WindowFocusReleased,function() state.focused=false end)
+conn(UIS.WindowFocused,function() state.focused=true end)
+local function cleanup()
+ if not alive then return end
+ alive=false; CFG.aimbot=false; CFG.trigger=false; state.target=nil
+ Run:UnbindFromRenderStep(renderName)
+ for _,c in ipairs(connections) do c:Disconnect() end
+ if viewportConnection then viewportConnection:Disconnect() end
+ for model in pairs(visuals) do drop(model) end
+ overlay:Destroy(); folder:Destroy()
+ if not W.unloaded then W:Unload() end
+ if G.__LunyxOneTapCleanup==cleanup then G.__LunyxOneTapCleanup=nil; G.LunyxOneTap=nil end
+end
+button("Settings","Unload Hub","",cleanup)
+G.__LunyxOneTapVersion=VERSION
+G.__LunyxOneTapCleanup=cleanup
+G.LunyxOneTap={Window=W,Config=CFG,State=state,Tabs=tabs,Controls=controls,Actions=actions,Cleanup=cleanup,Models=models,Visuals=visuals,Choose=choose,UpdateTarget=updateTarget,Valid=valid,AimFrame=aimFrame,AimStep=aimStep,Blocked=blocked,ReadyClaims=readyClaims,CaseList=caseList,FireButton=fireButton,Data=data,Menu=menuKey}
+local elapsed=0
+conn(Run.Heartbeat,function(dt)
+ if W.unloaded then cleanup(); return end
+ elapsed+=dt
+ if elapsed<.2 then return end
+ elapsed=0
+ refreshESP()
+ aimStatus:Set(state.status..(CFG.aimbot and "\nInput: "..state.backend or ""))
+ local count=0; for m in pairs(models) do if valid(m) then count+=1 end end
+ local d=data()
+ session:Set(string.format("%s (@%s)\nVersion %s\nPlayers: %d\nLive targets: %d\nAim target: %s\nAim: %s\nCash: $%s\nSession: %dm %02ds",me.DisplayName,me.Name,VERSION,#Players:GetPlayers(),count,state.target and state.target.Name or "None",state.status,tostring(d and d.money or "?"),math.floor((os.clock()-state.started)/60),math.floor(os.clock()-state.started)%60))
+end)
+tabs.Home:Select()
+notify("Lunyx One Tap","v"..VERSION.." loaded. All aim and auto-fire features start off.")
+return "Lunyx One Tap v"..VERSION.." loaded"
