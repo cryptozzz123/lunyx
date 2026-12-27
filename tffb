@@ -1,0 +1,1284 @@
+local G = getgenv()
+local VERSION = "1.2.1"
+local TESTED_GAME_VERSION = 1306
+local UNIVERSE = 10766972131
+if game.GameId ~= UNIVERSE then
+    warn("Lunyx Hub: join Throw Food For Animals / Throw Food for Brainrots first.")
+    return
+end
+local startupCleanup
+local startupOK, startupError = xpcall(function()
+if type(G.__LunyxFoodCleanup) == "function" then pcall(G.__LunyxFoodCleanup) end
+
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local UIS = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local me = Players.LocalPlayer
+local function module(parent: Instance, name: string): any
+    local instance = parent:WaitForChild(name, 15)
+    assert(instance, "Lunyx Hub: missing module " .. name)
+    local loader: any = require
+    return loader(instance)
+end
+local function child(parent: Instance, name: string): Instance
+    local found = parent:WaitForChild(name, 15)
+    assert(found, "Lunyx Hub: missing " .. parent.Name .. "." .. name)
+    return found
+end
+local Controllers = child(child(me, "PlayerScripts"), "Client")
+assert(Controllers, "Lunyx Hub: game client is not ready.")
+Controllers = Controllers:WaitForChild("Controllers", 15)
+assert(Controllers, "Lunyx Hub: game controllers are not ready.")
+local Data = module(Controllers, "DataController")
+local Training = module(Controllers, "TrainingController")
+local Throw = module(Controllers, "ThrowController")
+local Meter = module(Controllers, "ThrowMeter")
+local Reveal = module(Controllers, "RevealSequence")
+local Client = module(Controllers, "ClientState")
+local Rewards = module(Controllers, "IndexRewardsController")
+local Shared = child(RS, "Shared")
+local Config = child(RS, "Config")
+local Remotes = module(Shared, "Remotes")
+local Foods = module(Config, "FoodsConfig")
+local Stands = module(Config, "StandsConfig")
+local Fence = module(Config, "FenceConfig")
+local Curve = module(Shared, "BalanceCurve")
+local Area = module(Shared, "AreaUtil")
+local MeterMath = module(Shared, "ThrowMeterMath")
+local NumberFormat = module(Shared, "NumberFormat")
+local InventoryCap = module(Shared, "InventoryCap")
+local Update: {[string]: any} = {}
+local movement
+local movementSpeed = 45
+local function elevate()
+    if type(setthreadidentity) == "function" then setthreadidentity(8) end
+end
+local function cancelMovement()
+    if movement then
+        local old = movement
+        movement = nil
+        pcall(function() old.tween:Cancel() end)
+        pcall(function()
+            if old.root.Parent then old.root.AssemblyLinearVelocity = Vector3.zero end
+        end)
+    end
+end
+local started = os.clock()
+local alive = true
+local connections = {}
+local toggles = {}
+local flagHandlers = {}
+local actionEpoch = 0
+local jobContexts = setmetatable({}, {__mode = "k"})
+local function activeJob()
+    local epoch = jobContexts[coroutine.running()]
+    return alive and (epoch == nil or epoch == actionEpoch)
+end
+local flags = {}
+local controls: {[string]: any} = {}
+local actions = {}
+local jobs = {}
+local notes = {}
+local selectedFood
+local selectedAnimals = {}
+local animalLabels = {}
+local foodLabels = {}
+local inventorySignature = ""
+local ownedTraining = false
+local ownedMeter = false
+local oldAutoTap = Meter.TestAutoTap
+local installedAutoTap
+local transaction = false
+local confirmation
+local lastAction = "Ready"
+local totalSold = 0
+local completed = 0
+local autoContinues = 0
+local lastMeterScore = nil
+local originalMeterRun = Meter.Run
+local wrappedMeterRun
+local originalContinue
+local wrappedContinue
+local continueIndex
+local selectedTheme = "Vice City"
+
+local Rayfield = G.__LunyxGen2
+if type(Rayfield) ~= "table" then
+    local ok, result = pcall(function()
+        return assert(loadstring(game:HttpGet("https://sirius.menu/gen2")))()
+    end)
+    assert(ok and type(result) == "table", "Lunyx Hub: Rayfield Gen 2 could not load: " .. tostring(result))
+    Rayfield = result
+    G.__LunyxGen2 = result
+end
+local pink, blue = Color3.fromRGB(231, 94, 163), Color3.fromRGB(91, 207, 224)
+local themes = {
+    ["Vice City"] = {
+        WindowColor = ColorSequence.new(Color3.fromRGB(65, 35, 94), Color3.fromRGB(31, 73, 102)),
+        ElementGradient = ColorSequence.new(Color3.fromRGB(79, 49, 109), Color3.fromRGB(45, 79, 111)),
+        AccentColor = pink, AccentStroke = pink, SliderProgress = ColorSequence.new(pink, blue),
+        TabBackground = ColorSequence.new(Color3.fromRGB(195, 63, 136), Color3.fromRGB(125, 70, 184)),
+        FieldBackground = Color3.fromRGB(49, 44, 77), ElementTransparency = 0, LiveAnimation = false,
+    },
+    Christmas = {
+        WindowColor = ColorSequence.new(Color3.fromRGB(22, 64, 47), Color3.fromRGB(60, 33, 40)),
+        ElementGradient = ColorSequence.new(Color3.fromRGB(28, 68, 50)),
+        AccentColor = Color3.fromRGB(225, 82, 91), AccentStroke = Color3.fromRGB(225, 82, 91),
+        TabBackground = ColorSequence.new(Color3.fromRGB(155, 46, 58)), ElementTransparency = 0, LiveAnimation = false,
+    },
+    Blue = "cobalt", Red = "ember", Grey = "default",
+    Black = {WindowColor = ColorSequence.new(Color3.fromRGB(14, 14, 18)), ElementGradient = ColorSequence.new(Color3.fromRGB(30, 30, 36)), AccentColor = Color3.fromRGB(145, 150, 169), LiveAnimation = false},
+    Yellow = {WindowColor = ColorSequence.new(Color3.fromRGB(48, 43, 24)), ElementGradient = ColorSequence.new(Color3.fromRGB(67, 58, 34)), AccentColor = Color3.fromRGB(220, 185, 65), AccentStroke = Color3.fromRGB(220, 185, 65), LiveAnimation = false},
+}
+local W = Rayfield:CreateWindow({
+    name = "Lunyx Hub", subtitle = "Throw Food  v" .. VERSION,
+    icon = 0, showIcon = 0, showName = "Lunyx", sidebarLayout = not UIS.TouchEnabled,
+    theme = themes["Vice City"], configuration = {autoSave = false, autoLoad = false},
+})
+startupCleanup = function() if not W.unloaded then W:Unload() end end
+if W.topbarIcon then W.topbarIcon.Visible = false end
+if W.collapsedIcon then W.collapsedIcon.Visible = false end
+do
+    local bindLocale = W._bindLocale
+    local create = W.Create
+    local dispatch = W._runGuarded
+    W._runGuarded = function(self, element, callback, ...)
+        if element and element._lunyxRefreshing then return end
+        elevate()
+        return dispatch(self, element, callback, ...)
+    end
+    W.Create = function(self, ...)
+        elevate()
+        return create(self, ...)
+    end
+    W._bindLocale = function(self, ...)
+        elevate()
+        return bindLocale(self, ...)
+    end
+    local createTab = W.CreateTab
+    W.CreateTab = function(self, ...)
+        elevate()
+        local tab = createTab(self, ...)
+        for _, name in ipairs({"CreateToggle", "CreateSlider", "CreateDropdown", "CreateButton", "CreateText", "CreateKeybind", "CreateColorPicker"}) do
+            local constructor = tab[name]
+            if type(constructor) == "function" then
+                tab[name] = function(owner, ...)
+                    elevate()
+                    local control = constructor(owner, ...)
+                    if control then
+                        for _, method in ipairs({"Set", "Refresh", "Lock", "Unlock", "Add", "Remove", "SetTitle", "SetColor", "SetIcon"}) do
+                            local original = control[method]
+                            if type(original) == "function" then
+                                control[method] = function(element, ...)
+                                    elevate()
+                                    if method == "Refresh" then
+                                        local previous = element._lunyxRefreshing
+                                        element._lunyxRefreshing = true
+                                        local result = table.pack(pcall(original, element, ...))
+                                        element._lunyxRefreshing = previous
+                                        if not result[1] then error(result[2], 0) end
+                                        return table.unpack(result, 2, result.n)
+                                    end
+                                    return original(element, ...)
+                                end
+                            end
+                        end
+                    end
+                    return control
+                end
+            end
+        end
+        return tab
+    end
+end
+
+local function notify(title, text, delay)
+    if not alive or W.unloaded then return end
+    local key = title .. tostring(text)
+    local now = os.clock()
+    if notes[key] and now - notes[key] < (delay or 8) then return end
+    notes[key] = now
+    elevate()
+    local ok, err = pcall(W.Notify, W, {title = title, content = tostring(text), duration = 4})
+    if not ok then warn("Lunyx Hub: " .. tostring(text) .. " (" .. tostring(err) .. ")") end
+end
+local function cleanup()
+    if not alive then return end
+    alive = false
+    actionEpoch += 1
+    pcall(cancelMovement)
+    for key in pairs(flags) do flags[key] = false end
+    for _, connection in ipairs(connections) do pcall(function() connection:Disconnect() end) end
+    if ownedTraining then pcall(Training.Stop) end
+    if ownedMeter and Meter.TestAutoTap == installedAutoTap then Meter.TestAutoTap = oldAutoTap end
+    if wrappedMeterRun and Meter.Run == wrappedMeterRun then Meter.Run = originalMeterRun end
+    if continueIndex then
+        pcall(function()
+            if debug.getupvalues(Reveal.Run)[continueIndex] == wrappedContinue then
+                debug.setupvalue(Reveal.Run, continueIndex, originalContinue)
+            end
+        end)
+    end
+    if Update.Cleanup then pcall(Update.Cleanup) end
+    if confirmation then pcall(function() confirmation:Close() end) end
+    if not W.unloaded then pcall(function() W:Unload() end) end
+end
+startupCleanup = cleanup
+G.__LunyxFoodCleanup = cleanup
+local runtime = rawget(getfenv(), "STATE") or G.__LunyxFoodRuntime
+if type(runtime) == "table" and type(runtime.onCleanup) == "function" then runtime.onCleanup(cleanup) end
+
+local tabs = {}
+for _, entry in ipairs({{"Home", 10723407389}, {"Throw", 10723406165}, {"Food", 10734952273}, {"Animals", 10723396402}, {"Training", 10709818534}, {"Events", 10723346959}, {"Christmas Pass", 10723396402}, {"Snow Globe", 10723346959}, {"Ski Chase", 10709818534}, {"Advent", 10723396402}, {"Ice Monster", 10709818534}, {"Base Skins", 10734952036}, {"Theme Manager", 0}, {"Settings", 10734950309}}) do
+    tabs[entry[1]] = W:CreateTab({name = entry[1], icon = entry[2]})
+end
+local function guarded(name, callback)
+    return function(...)
+        if not alive or W.unloaded then return end
+        elevate()
+        local ok, err = pcall(callback, ...)
+        if not ok then lastAction = name .. " failed"; notify(name, tostring(err):sub(1, 180)) end
+    end
+end
+local function button(tab, name, callback)
+    actions[name] = guarded(name, callback)
+    return tabs[tab]:CreateButton({name = name, callback = actions[name]})
+end
+local function setFlag(key, value)
+    value = value == true
+    local changed = flags[key] ~= value
+    flags[key] = value
+    if not value and movement and movement.owner == key then cancelMovement() end
+    if toggles[key] then toggles[key]:Set(value, true) end
+    if changed and flagHandlers[key] then flagHandlers[key](value) end
+end
+local function toggle(tab, key, name, changed)
+    flags[key] = false
+    flagHandlers[key] = changed
+    local control = tabs[tab]:CreateToggle({name = name, value = false, forgetState = true, callback = guarded(name, function(value)
+        setFlag(key, value)
+    end)})
+    toggles[key] = control
+    return control
+end
+local reasonText = {
+    Money = "Not enough cash. Waiting for more.", AlreadyOwned = "You already own it.",
+    Owned = "You already own it.", Nothing = "No sellable animals in your inventory.",
+    Busy = "The game is busy. Waiting for the current action.", Training = "Finish pull-ups first.",
+    TooFar = "The interaction is still out of range after travel. Retrying when ready.",
+    TargetUnavailable = "Waiting for the interaction point to load.",
+    TravelInterrupted = "Travel interrupted. Waiting for a clear path.", Cooldown = "Waiting for the game cooldown.",
+    NoData = "Waiting for your game data.", NoCharacter = "Waiting for your character.",
+}
+local function invoke(name, ...)
+    if not activeJob() then return {Ok = false, Reason = "Cancelled"} end
+    local ok, result = pcall(Remotes.Invoke, name, ...)
+    if not ok or type(result) ~= "table" then return {Ok = false, Reason = "Connection error"} end
+    return result
+end
+local function report(title, result)
+    if type(result) ~= "table" then result = {Ok = false, Reason = "Invalid response"} end
+    if result.Ok then return true end
+    if result.Reason == "Cancelled" then return false end
+    notify(title, reasonText[result.Reason] or tostring(result.Reason or "The game refused this action."), 20)
+    return false
+end
+local function data(key, fallback)
+    local value = Data:Get(key)
+    if value == nil then return fallback end
+    return value
+end
+local function character()
+    local char = me.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if root and hum and hum.Health > 0 then return char, root, hum end
+    return nil
+end
+local function free()
+    return activeJob() and not W.unloaded and Data:IsReady() and not Client.Busy and not Client.OfflineOpen and character() ~= nil and not (Update.EventBusy and Update.EventBusy())
+end
+local function price(item)
+    return math.max(0, tonumber(Curve.GetItemPrice(me, item)) or math.huge)
+end
+local function keyFor(entry)
+    return tostring(entry.ModelName or "Unknown") .. "|" .. tostring(entry.Mutation or "Normal")
+end
+local function eligible(entry)
+    return type(entry) == "table" and not entry.Placed and not entry.Bought and not entry.Favorite and not InventoryCap.IsProtected(entry)
+end
+local function inventory()
+    local result = {}
+    for id, entry in pairs(data("Animals", {})) do
+        if eligible(entry) then result[id] = entry end
+    end
+    return result
+end
+local function animalName(entry)
+    local mutation = entry.Mutation
+    return (mutation and mutation ~= "Normal" and tostring(mutation) .. " " or "") .. tostring(entry.ModelName or "Unknown")
+end
+local function refreshInventory(force)
+    local grouped, options, labels = {}, {}, {}
+    for _, entry in pairs(inventory()) do
+        local key = keyFor(entry)
+        grouped[key] = {name = animalName(entry), key = key}
+    end
+    for key, name in pairs(selectedAnimals) do
+        if not grouped[key] then grouped[key] = {name = name, key = key} end
+    end
+    for _, entry in pairs(grouped) do
+        local label = entry.name
+        if labels[label] and labels[label] ~= entry.key then label = label .. " (" .. entry.key .. ")" end
+        labels[label] = entry.key
+        table.insert(options, label)
+    end
+    table.sort(options)
+    if #options == 0 then options = {"No inventory animals"} end
+    local signature = table.concat(options, "\n")
+    animalLabels = labels
+    if controls.animals and (force or signature ~= inventorySignature) then
+        local selected = {}
+        for _, label in ipairs(options) do if selectedAnimals[labels[label]] then table.insert(selected, label) end end
+        controls.animals:Refresh(options)
+        controls.animals:Set(selected, true)
+    end
+    inventorySignature = signature
+    return options
+end
+local function placeAt(position, owner)
+    local char, root, hum = character()
+    if not activeJob() or not char or root.Anchored then return false end
+    cancelMovement()
+    elevate()
+    local target = position + Vector3.new(0, hum.HipHeight + root.Size.Y / 2 + 0.15, 0)
+    local duration = math.clamp((target - root.Position).Magnitude / movementSpeed, 0.15, 30)
+    local rotation = root.CFrame.Rotation
+    local tween = TweenService:Create(root, TweenInfo.new(duration, Enum.EasingStyle.Linear), {CFrame = CFrame.new(target) * rotation})
+    local travel = {root = root, tween = tween, owner = owner}
+    movement = travel
+    root.AssemblyLinearVelocity = Vector3.zero
+    local movementLabels = {autoThrow = "Tweening to throw line", pullups = "Tweening to pull-ups", buyBest = "Moving to food shop", buySelected = "Moving to food shop", upgrade = "Moving to pull-up upgrade", fence = "Moving to fence upgrade"}
+    lastAction = movementLabels[owner] or "Moving"
+    tween:Play()
+    local deadline = os.clock() + duration + 2
+    while movement == travel and tween.PlaybackState == Enum.PlaybackState.Playing do
+        if not activeJob() or (owner ~= "manual" and not flags[owner]) or me.Character ~= char or not root.Parent or hum.Health <= 0 or os.clock() > deadline then cancelMovement(); return false end
+        if root.Anchored or Client.Busy then
+            cancelMovement()
+            return (owner == "autoThrow" and Client.Busy == "Throw") or (owner == "pullups" and Client.Busy == "Training")
+        end
+        root.AssemblyLinearVelocity = Vector3.zero
+        task.wait(0.03)
+    end
+    if movement ~= travel then return false end
+    if not activeJob() or me.Character ~= char or not root.Parent or hum.Health <= 0 then cancelMovement(); return false end
+    movement = nil
+    root.AssemblyLinearVelocity = Vector3.zero
+    return tween.PlaybackState == Enum.PlaybackState.Completed and (root.Position - target).Magnitude < 4
+end
+-- Resolve interaction points from the player's current plot props on every trip.
+local function purchaseTarget(kind)
+    local props = workspace:FindFirstChild("LocalPlotProps")
+    if not props then return nil end
+    local model, anchor
+    if kind == "food" then
+        model = props:FindFirstChild("FoodShop")
+        anchor = model and model:FindFirstChild("ActivationCircle")
+    elseif kind == "stand" then
+        model = props:FindFirstChild("TrainingArea")
+        local spot = model and model:FindFirstChild("TrainingSpot")
+        anchor = spot and spot:FindFirstChild("UpgradeButton")
+    elseif kind == "fence" then
+        model = props:FindFirstChild("PlotUpgradeSign")
+        anchor = model and model:FindFirstChild("Face")
+    end
+    if not anchor or not anchor:IsA("BasePart") then return nil end
+    local point = anchor.Position
+    if kind == "stand" then
+        local spot = model:FindFirstChild("TrainingSpot")
+        if not spot or not spot:IsA("BasePart") then return nil end
+        local away = Vector3.new(point.X - spot.Position.X, 0, point.Z - spot.Position.Z)
+        point += (away.Magnitude > 0.1 and away.Unit or Vector3.new(0, 0, -1)) * 3.8
+    elseif kind == "fence" then
+        point += anchor.CFrame.LookVector * 3.8
+    end
+    -- Ground height comes from the assigned plot, not the elevated sign face.
+    local plots = workspace:FindFirstChild("Plots")
+    local plotIndex = me:GetAttribute("PlotIndex")
+    local plot = plotIndex and plots and plots:FindFirstChild(tostring(plotIndex))
+    local groundY
+    if plot and plot:IsA("BasePart") then
+        groundY = plot.Position.Y + plot.Size.Y / 2
+    elseif kind == "food" or kind == "stand" then
+        groundY = kind == "stand" and model.TrainingSpot.Position.Y or anchor.Position.Y
+    else
+        return nil
+    end
+    return Vector3.new(point.X, groundY, point.Z), anchor
+end
+local function purchaseAllowed(owner)
+    return activeJob() and (owner == "manual" or flags[owner] == true)
+end
+local function approachPurchase(kind, owner, force)
+    owner = owner or "manual"
+    if not purchaseAllowed(owner) then return false, "Cancelled" end
+    if not free() then return false, "Busy" end
+    local point, anchor = purchaseTarget(kind)
+    if not point then return false, "TargetUnavailable" end
+    local char, root, hum = character()
+    if not char then return false, "NoCharacter" end
+    local target = point + Vector3.new(0, hum.HipHeight + root.Size.Y / 2 + 0.15, 0)
+    if force or (root.Position - target).Magnitude > 4 then
+        if not placeAt(point, owner) then return false, purchaseAllowed(owner) and "TravelInterrupted" or "Cancelled" end
+        task.wait(0.15) -- Allow the new position to reach the server before buying.
+    end
+    if not purchaseAllowed(owner) then return false, "Cancelled" end
+    if not free() or me.Character ~= char then return false, "Busy" end
+    local current, currentAnchor = purchaseTarget(kind)
+    if not current or anchor ~= currentAnchor or (current - point).Magnitude > 1 then return false, "TargetUnavailable" end
+    if not root.Parent or hum.Health <= 0 or (root.Position - target).Magnitude > 5 then return false, "TravelInterrupted" end
+    return true
+end
+local function invokePurchase(kind, owner, remote, validate, ...)
+    owner = owner or "manual"
+    for attempt = 1, 2 do
+        if not purchaseAllowed(owner) then return {Ok = false, Reason = "Cancelled"} end
+        if not validate() then return {Ok = false, Reason = "Cancelled"} end
+        if kind == "stand" and Training.IsRunning() then
+            if not ownedTraining then return {Ok = false, Reason = "Training"} end
+            Training.Stop()
+            ownedTraining = false
+            local deadline = os.clock() + 2
+            while purchaseAllowed(owner) and Client.Busy == "Training" and os.clock() < deadline do task.wait(0.05) end
+        end
+        local reached, reason = approachPurchase(kind, owner, attempt == 2)
+        if not reached then return {Ok = false, Reason = reason} end
+        if not purchaseAllowed(owner) or not validate() then return {Ok = false, Reason = "Cancelled"} end
+        local result = invoke(remote, ...)
+        if result.Ok or result.Reason ~= "TooFar" or attempt == 2 then return result end
+    end
+    return {Ok = false, Reason = "TravelInterrupted"}
+end
+
+local function buyFood(index, owner)
+    local food = Foods.Get(index)
+    if not food or Foods.IsLocked(index) then return false end
+    if data("OwnedFoods", {})[index] then return false end
+    if price(food) > data("Money", 0) then return false end
+    local result = invokePurchase("food", owner or "manual", "Shop_Buy", function()
+        return not data("OwnedFoods", {})[index] and not Foods.IsLocked(index) and price(food) <= data("Money", 0)
+    end, index)
+    if report("Buy food", result) then
+        lastAction = "Bought " .. food.Name
+        notify("Food bought", food.Name)
+        return true
+    end
+    return false
+end
+local function equipBestFood()
+    local best, rank = nil, -math.huge
+    for index, food in ipairs(Foods.List) do
+        if data("OwnedFoods", {})[index] and not Foods.IsLocked(index) then
+            local strength = tonumber(food.Bait) or index
+            if strength > rank then best, rank = index, strength end
+        end
+    end
+    if best and data("EquippedFood", 1) ~= best then
+        local result = invoke("Shop_Equip", best)
+        if report("Equip food", result) then lastAction = "Equipped " .. Foods.List[best].Name end
+    end
+end
+local function buyBestFood()
+    local best, rank = nil, -math.huge
+    local owned = data("OwnedFoods", {})
+    local currentRank = 0
+    for index, food in ipairs(Foods.List) do
+        if owned[index] then currentRank = math.max(currentRank, tonumber(food.Bait) or index) end
+    end
+    for index, food in ipairs(Foods.List) do
+        local strength = tonumber(food.Bait) or index
+        if strength > currentRank and strength > rank and not owned[index] and not Foods.IsLocked(index) and price(food) <= data("Money", 0) then
+            best, rank = index, strength
+        end
+    end
+    if best then buyFood(best, "buyBest") end
+end
+local function sellSelected()
+    for id, entry in pairs(inventory()) do
+        if not activeJob() or not flags.sellSelected or Client.Busy then break end
+        if selectedAnimals[keyFor(entry)] then
+            local current = inventory()[id]
+            if current and selectedAnimals[keyFor(current)] then
+                local result = invoke("Plot_SellAnimal", id)
+                if report("Auto Sell", result) then totalSold += 1; lastAction = "Sold " .. animalName(entry) end
+                task.wait(0.3)
+            end
+        end
+    end
+end
+local function sellAll(snapshot, automatic)
+    if transaction then return end
+    local candidates = snapshot or inventory()
+    if not next(candidates) then notify("Sell All", "No sellable animals in your inventory."); return end
+    transaction = true
+    local count, cash = 0, 0
+    local ok, err = pcall(function()
+    for id in pairs(candidates) do
+        if not activeJob() or Client.Busy or (automatic and not flags.sellAll) then break end
+        local current = data("Animals", {})[id]
+        if eligible(current) then
+            local result = invoke("Plot_SellAnimal", id)
+            if result.Ok then
+                count += 1
+                cash += tonumber(result.Money) or 0
+                totalSold += 1
+            else report("Sell All", result) end
+            task.wait(0.3)
+        end
+    end
+    end)
+    transaction = false -- Always release the lock, even if a module/UI call failed.
+    if not ok then error(err, 0) end
+    if count > 0 then
+        lastAction = "Sold " .. count .. " animals"
+        notify("Sold", tostring(count) .. " animals for " .. NumberFormat.Money(cash))
+        refreshInventory(true)
+    end
+end
+local function askSellAll()
+    if confirmation then return end
+    if transaction or jobs.utility then notify("Sell All", "Wait for the current action."); return end
+    local snapshot = inventory()
+    local count = 0
+    for _ in pairs(snapshot) do count += 1 end
+    if count == 0 then notify("Sell All", "No sellable animals in your inventory."); return end
+    local decided = false
+    local requestEpoch = actionEpoch
+    confirmation = W:Popup({
+        title = "Sell All?",
+        content = "Sell these " .. count .. " inventory animals permanently? Favorites, placed, purchased and protected animals are kept. You can cancel now.",
+        dismissable = false,
+        options = {
+            {text = "No", style = "neutral", callback = function() decided = true; confirmation = nil end},
+            {text = "Yes", style = "danger", callback = function()
+                if decided or not alive or requestEpoch ~= actionEpoch then return end
+                decided = true
+                confirmation = nil
+                if free() then sellAll(snapshot, false) else notify("Sell All", "Finish the current game action, then try again.") end
+            end},
+        },
+    })
+end
+local function upgradeStand()
+    local nextStand = Stands.Get(data("Stand", 0) + 1)
+    if nextStand and price(nextStand) <= data("Money", 0) then
+        local expected = data("Stand", 0)
+        local result = invokePurchase("stand", "upgrade", "Stand_Upgrade", function()
+            return data("Stand", 0) == expected and price(nextStand) <= data("Money", 0)
+        end)
+        if report("Pull-up upgrade", result) then
+            lastAction = "Upgraded to " .. nextStand.Name
+            notify("Pull-ups upgraded", nextStand.Name)
+        end
+    end
+end
+local function upgradeFence()
+    local nextFence = Fence.Get(data("FenceLevel", 0) + 1)
+    if nextFence and (tonumber(nextFence.Price) or math.huge) <= data("Money", 0) then
+        local expected = data("FenceLevel", 0)
+        local result = invokePurchase("fence", "fence", "Plot_UpgradeFence", function()
+            return data("FenceLevel", 0) == expected and (tonumber(nextFence.Price) or math.huge) <= data("Money", 0)
+        end)
+        if report("Fence upgrade", result) then lastAction = "Fence upgraded"; notify("Fence upgraded", "More animal slots unlocked.") end
+    end
+end
+local function claimRewards()
+    for _, key in ipairs(Rewards.Claimable()) do
+        if not activeJob() or not flags.rewards then break end
+        local result = Rewards.Claim(key)
+        if report("Index reward", result) then lastAction = "Index reward claimed"; notify("Index reward", "Claimed " .. tostring(key)) end
+        task.wait(0.25)
+    end
+end
+local function runOnce(key, callback)
+    if not alive or jobs[key] or type(callback) ~= "function" then return end
+    local token = {}
+    local epoch = actionEpoch
+    jobs[key] = token
+    task.spawn(function()
+        local thread = coroutine.running()
+        jobContexts[thread] = epoch
+        local ok, err = pcall(function() if activeJob() then callback() end end)
+        jobContexts[thread] = nil
+        if jobs[key] == token then jobs[key] = nil end
+        if not ok then lastAction = key .. " error"; notify(key, tostring(err):sub(1, 160)) end
+    end)
+end
+local function installMeter()
+    local half = MeterMath.HalfPeriod()
+    local bestTime, best = math.max(0.36, half), -1
+    for t = math.max(0.36, half - 0.15), half + 0.15, 0.005 do
+        local position = MeterMath.Position(t)
+        if position > best then bestTime, best = t, position end
+    end
+    if not ownedMeter then oldAutoTap = Meter.TestAutoTap end
+    installedAutoTap = bestTime
+    Meter.TestAutoTap = installedAutoTap
+    ownedMeter = true
+end
+local function restoreMeter()
+    if ownedMeter and Meter.TestAutoTap == installedAutoTap then Meter.TestAutoTap = oldAutoTap end
+    ownedMeter = false
+end
+wrappedMeterRun = function(meter, ...)
+    if alive and flags.autoThrow then
+        installMeter()
+        meter:SetLocked(true)
+    end
+    local score = originalMeterRun(meter, ...)
+    lastMeterScore = score
+    return score
+end
+Meter.Run = wrappedMeterRun
+for index, value in pairs(debug.getupvalues(Reveal.Run)) do
+    if type(value) == "function" and debug.info(value, "n") == "waitForTap" then
+        continueIndex, originalContinue = index, value
+        break
+    end
+end
+if continueIndex then
+    wrappedContinue = function(maximum, minimum)
+        if not alive or not flags.autoThrow then return originalContinue(maximum, minimum) end
+        local readyAt = os.clock() + math.max(0, tonumber(minimum) or 0) + 0.1
+        while alive and flags.autoThrow and os.clock() < readyAt do task.wait(0.04) end
+        if not alive or not flags.autoThrow then return originalContinue(maximum, minimum) end
+        autoContinues += 1
+        return true
+    end
+    debug.setupvalue(Reveal.Run, continueIndex, wrappedContinue)
+else
+    notify("Auto Throw", "Continue changed in this game version. The game will use its normal reveal timer.", 60)
+end
+local function throwOnce()
+    if not free() then return end
+    local ready = me:GetAttribute("ThrowReadyAt")
+    if type(ready) == "number" and ready > workspace:GetServerTimeNow() then return end
+    local _, root = character()
+    local launch = Area.GetLaunchPosition()
+    if not root then return end
+    installMeter()
+    if (root.Position - launch).Magnitude > 8 then
+        if not placeAt(launch + Vector3.new(0, 0, 2), "autoThrow") then return end
+    end
+    if not alive or not flags.autoThrow or not free() then return end
+    lastAction = "Throwing"
+    Throw.Start()
+    if not flags.autoThrow then restoreMeter() end
+end
+local function train()
+    if Training.IsRunning() then return end
+    if not free() then return end
+    if data("Stand", 0) < 1 then notify("Pull-ups", "Buy a pull-up stand first. Auto Upgrade Pullups can buy it for you.", 30); return end
+    local props = workspace:FindFirstChild("LocalPlotProps")
+    local area = props and props:FindFirstChild("TrainingArea")
+    local spot = area and area:FindFirstChild("TrainingSpot")
+    if not spot then notify("Pull-ups", "Your training spot is still loading.", 20); return end
+    if not placeAt(spot.Position, "pullups") then return end
+    if activeJob() and flags.pullups and Training.IsRunning() then ownedTraining = true end
+    if activeJob() and flags.pullups and not Training.IsRunning() and free() then
+        ownedTraining = true
+        Training.Start()
+        lastAction = "Pull-ups"
+    end
+end
+table.insert(connections, Throw.Finished:Connect(function()
+    completed += 1
+    lastAction = "Throw complete"
+    if not flags.autoThrow then restoreMeter() end
+end))
+
+local home = tabs.Home
+home:CreateText({name = me.DisplayName .. "  @" .. me.Name, text = "Throw Food For Animals | Lunyx Hub v" .. VERSION, icon = 10723407389})
+controls.status = home:CreateText({name = "Status", text = "Ready"})
+controls.stats = home:CreateText({name = "Your progress", text = "Loading game data"})
+controls.session = home:CreateText({name = "This session", text = "0 throws | 0 sold"})
+
+toggle("Throw", "autoThrow", "Auto Throw", function(on)
+    if on then
+        setFlag("pullups", false)
+        if Training.IsRunning() then Training.Stop() end
+        notify("Auto Throw", "Heading to the throw line when the current action finishes.")
+    else
+        if movement and movement.owner == "autoThrow" then cancelMovement() end
+        if not jobs.throw then restoreMeter() end
+    end
+end)
+button("Throw", "Stop after this throw", function() setFlag("autoThrow", false); if movement and movement.owner == "autoThrow" then cancelMovement() end; if not jobs.throw then restoreMeter() end; notify("Auto Throw", "No more throws will start.") end)
+
+local options = {}
+for index, food in ipairs(Foods.List) do
+    local label = food.Name
+    foodLabels[label] = index
+    table.insert(options, label)
+end
+selectedFood = foodLabels[options[1]]
+controls.food = tabs.Food:CreateDropdown({name = "Fruit / food", options = options, value = options[1], forgetState = true, callback = guarded("Food selection", function(value)
+    local label = type(value) == "table" and value[1] or value
+    selectedFood = foodLabels[label]
+end)})
+toggle("Food", "buySelected", "Auto Buy")
+toggle("Food", "buyBest", "Auto Buy Best Fruit")
+toggle("Food", "bestFood", "Auto Equip Best Food")
+button("Food", "Buy selected now", function()
+    if not free() or jobs.utility or jobs.throw or jobs.training or movement or transaction or confirmation then notify("Food", "Finish the current game action first."); return end
+    if data("OwnedFoods", {})[selectedFood] then notify("Food", "You already own it."); return end
+    local food = Foods.Get(selectedFood)
+    if not food then notify("Food", "That food is unavailable."); return end
+    if price(food) > data("Money", 0) then notify("Food", "Not enough cash."); return end
+    local index = selectedFood
+    runOnce("utility", function() buyFood(index, "manual") end)
+end)
+
+toggle("Animals", "bestAnimals", "Auto Equip Best")
+controls.animals = tabs.Animals:CreateDropdown({name = "Animals to sell", options = refreshInventory(true), value = {}, multiSelect = true, forgetState = true, callback = guarded("Animals to sell", function(values)
+    selectedAnimals = {}
+    if type(values) == "string" then values = {values} end
+    for _, label in ipairs(values or {}) do
+        local key = animalLabels[label]
+        if key then selectedAnimals[key] = label end
+    end
+end)})
+toggle("Animals", "sellSelected", "Auto Sell", function(on)
+    if on then setFlag("sellAll", false); if not next(selectedAnimals) then notify("Auto Sell", "Choose animals in the dropdown first.") end end
+end)
+button("Animals", "Refresh inventory", function() refreshInventory(true); notify("Inventory", "Animal list refreshed.") end)
+button("Animals", "Sell All", askSellAll)
+toggle("Animals", "sellAll", "Auto Sell All", function(on)
+    if on then setFlag("sellSelected", false); notify("Auto Sell All", "All sellable inventory animals will be sold while this is on.") end
+end)
+toggle("Animals", "fence", "Auto Upgrade Fence")
+toggle("Animals", "rewards", "Auto Claim Index Rewards")
+
+toggle("Training", "pullups", "Auto Pullups", function(on)
+    if on then
+        setFlag("autoThrow", false)
+        if not jobs.throw then restoreMeter() end
+        notify("Pull-ups", "Training starts when the current throw finishes.")
+    else
+        if movement and movement.owner == "pullups" then cancelMovement() end
+        if ownedTraining then Training.Stop(); ownedTraining = false end
+    end
+end)
+toggle("Training", "upgrade", "Auto Upgrade Pullups")
+button("Training", "Stop pull-ups", function() setFlag("pullups", false); if movement and movement.owner == "pullups" then cancelMovement() end; Training.Stop(); ownedTraining = false end)
+
+controls.theme = tabs["Theme Manager"]:CreateDropdown({name = "Theme", options = {"Vice City", "Christmas", "Blue", "Red", "Yellow", "Grey", "Black"}, value = "Vice City", forgetState = true, callback = guarded("Theme", function(value)
+    local name = type(value) == "table" and value[1] or value
+    if themes[name] then selectedTheme = name; W:ChangeTheme(themes[name]) end
+end)})
+tabs["Theme Manager"]:CreateColorPicker({name = "Accent color", color = pink, forgetState = true, callback = guarded("Accent color", function(color)
+    local theme = table.clone(W.theme)
+    theme.AccentColor, theme.AccentStroke = color, color
+    theme.SliderProgress, theme.TabBackground = ColorSequence.new(color), ColorSequence.new(color)
+    W:ChangeTheme(theme)
+end)})
+button("Theme Manager", "Reset theme", function() W:ChangeTheme(themes[selectedTheme]) end)
+tabs.Settings:CreateKeybind({name = "Menu key", value = Enum.KeyCode.RightShift, isMenuToggle = true, forgetState = true, onChanged = function(key)
+    if typeof(key) == "EnumItem" and key.EnumType == Enum.KeyCode and key ~= Enum.KeyCode.Unknown then W.settings.toggleKeybind = key end
+end})
+W.settings.toggleKeybind = Enum.KeyCode.RightShift
+button("Settings", "Hide menu", function() W:Hide() end)
+button("Settings", "Stop all", function()
+    actionEpoch += 1
+    if confirmation then pcall(function() confirmation:Close() end); confirmation = nil end
+    for key in pairs(flags) do setFlag(key, false) end
+    cancelMovement()
+    if ownedTraining then Training.Stop(); ownedTraining = false end
+    if not jobs.throw then restoreMeter() end
+    lastAction = "All automation stopped"
+    notify("Lunyx Hub", "All automation stopped.")
+end)
+button("Settings", "Unload hub", cleanup)
+
+do
+    local Advent = module(Shared, "Advent")
+    local AdventConfig = module(Config, "AdventConfig")
+    local Skins = module(Shared, "BaseSkins")
+    local SkinConfig = module(Config, "BaseSkinsConfig")
+    local Ice = module(Controllers, "IceMonsterEventController")
+    local IceGameConfig = module(child(Config, "IceMonsterConfig"), "Minigame")
+    local Gates = module(Shared, "ProgressGates")
+    local Run = game:GetService("RunService")
+    local favoriteIds, favoriteLabels, skinLabels = {}, {}, {}
+    local favoriteSignature, skinSignature, selectedSkin = "", "", ""
+    local iceMode = "Balanced"
+    local pilot
+    local metrics = {adventClaims = 0}
+    local function gate(name) return Gates.IsOpen(name, data("Unlocks", {})) end
+    function Update.EventBusy()
+        return Ice.GetIsActive() or Client.AdventOpen or Client.BaseSkinsOpen
+    end
+    local function restorePilot()
+        if not pilot then return end
+        if pilot.plane and rawget(pilot.plane, "GetInput") == pilot.wrapper then pilot.plane.GetInput = pilot.ownInput end
+        if pilot.game then pcall(pilot.game.SetAimLineShown, pilot.game, pilot.oldLine) end
+        pilot = nil
+    end
+    function Update.Cleanup()
+        restorePilot()
+    end
+    local function refreshFavorites(force)
+        local options, labels = {}, {}
+        for id, entry in pairs(data("Animals", {})) do
+            local label = animalName(entry) .. " [" .. id .. "]" .. (entry.Favorite and " Favorite" or "")
+            labels[label] = id; table.insert(options, label)
+        end
+        table.sort(options)
+        if #options == 0 then options = {"No animals yet"} end
+        local signature = table.concat(options, "\n")
+        favoriteLabels = labels
+        if controls.favorites and (force or signature ~= favoriteSignature) then
+            local selected = {}
+            for _, label in ipairs(options) do if favoriteIds[labels[label]] then table.insert(selected, label) end end
+            controls.favorites:Refresh(options); controls.favorites:Set(selected, true)
+        end
+        favoriteSignature = signature
+        return options
+    end
+    local function setFavorites(value)
+        if not next(favoriteIds) then notify("Favorites", "Choose animals first."); return end
+        if transaction or jobs.utility then notify("Favorites", "Wait for the current action."); return end
+        runOnce("utility", function()
+            for id in pairs(favoriteIds) do
+                if not activeJob() then break end
+                local entry = data("Animals", {})[id]
+                if entry and (entry.Favorite == true) ~= value then
+                    if report("Favorites", invoke("Plot_FavoriteAnimal", id, value)) then lastAction = value and "Animal favorited" or "Favorite removed" end
+                    task.wait(0.3)
+                end
+            end
+            refreshFavorites(true)
+        end)
+    end
+    local function refreshSkins(force)
+        local options, labels = {"Default"}, {Default = ""}
+        for _, entry in ipairs(SkinConfig.List) do
+            if Skins.IsOwned(data("BaseSkins", {}), entry.Key) then table.insert(options, entry.Name); labels[entry.Name] = entry.Key end
+        end
+        local signature = table.concat(options, "\n")
+        skinLabels = labels
+        if controls.skin and (force or signature ~= skinSignature) then
+            controls.skin:Refresh(options)
+            local label = "Default"
+            for name, key in pairs(labels) do if key == selectedSkin then label = name end end
+            selectedSkin = labels[label]; controls.skin:Set(label, true)
+        end
+        skinSignature = signature
+        return options
+    end
+    local function equipSkin()
+        if not Skins.IsReleased() then notify("Base Skins", "Base skins are not available yet."); return end
+        if selectedSkin ~= "" and not Skins.IsOwned(data("BaseSkins", {}), selectedSkin) then notify("Base Skins", "You do not own that skin."); return end
+        if Skins.EquippedOf(data("BaseSkins", {})) == selectedSkin then notify("Base Skins", "Already equipped."); return end
+        if report("Base Skins", invoke("BaseSkins_Equip", selectedSkin)) then lastAction = "Base skin equipped"; notify("Base Skins", "Skin equipped.") end
+    end
+    local function claimAdvent(manual)
+        local today = Advent.Today()
+        if not Advent.IsReleased() or not gate(AdventConfig.Gate) then if manual then notify("Advent", "Unlock the Advent calendar in the game first.") end; return end
+        if today < AdventConfig.FirstDay then if manual then notify("Advent", "The calendar opens December 1.") end; return end
+        if today > AdventConfig.LastDay then if manual then notify("Advent", "The calendar has ended.") end; return end
+        if not Advent.CanClaim(data("Advent", {}), today) then if manual then notify("Advent", "You already claimed today's reward.") end; return end
+        if report("Advent", invoke("Advent_Action", "Claim", today)) then
+            metrics.adventClaims += 1; lastAction = "Advent day " .. today .. " claimed"; notify("Advent", "Claimed day " .. today .. ".")
+        end
+    end
+    local function openWindow(name)
+        if Client.Busy or (Update.EventBusy and Update.EventBusy()) then notify(name, "Finish the current game action first."); return end
+        local controller = module(Controllers, name)
+        local opened = controller.Open()
+        if opened == false or not controller.IsOpen() then notify(name, "This menu is locked or unavailable right now.") end
+    end
+    controls.favorites = tabs.Animals:CreateDropdown({name = "Favorite animals", options = refreshFavorites(true), value = {}, multiSelect = true, forgetState = true, callback = guarded("Favorites", function(values)
+        favoriteIds = {}
+        if type(values) == "string" then values = {values} end
+        for _, label in ipairs(values or {}) do local id = favoriteLabels[label]; if id then favoriteIds[id] = true end end
+    end)})
+    button("Animals", "Favorite selected", function() setFavorites(true) end)
+    button("Animals", "Unfavorite selected", function() setFavorites(false) end)
+    controls.capacity = tabs.Animals:CreateText({name = "Inventory capacity", text = "Loading"})
+    controls.advent = tabs.Advent:CreateText({name = "Today's reward", text = "Loading"})
+    toggle("Advent", "advent", "Auto Claim Daily Reward")
+    button("Advent", "Claim today's reward", function()
+        if free() and not jobs.utility then runOnce("utility", function() claimAdvent(true) end) else notify("Advent", "Finish the current action first.") end
+    end)
+    button("Advent", "Open calendar", function() openWindow("AdventController") end)
+    controls.skin = tabs["Base Skins"]:CreateDropdown({name = "Owned base skins", options = refreshSkins(true), value = "Default", forgetState = true, callback = guarded("Base Skins", function(value)
+        local label = type(value) == "table" and value[1] or value; selectedSkin = skinLabels[label] or ""
+    end)})
+    button("Base Skins", "Equip skin", function() if free() and not jobs.utility then runOnce("utility", equipSkin) else notify("Base Skins", "Finish the current action first.") end end)
+    button("Base Skins", "Refresh owned skins", function() refreshSkins(true) end)
+    button("Base Skins", "Open base skins", function() openWindow("BaseSkinsController") end)
+    controls.skinInfo = tabs["Base Skins"]:CreateText({name = "Equipped skin", text = "Default"})
+    controls.ice = tabs["Ice Monster"]:CreateText({name = "Fight status", text = "Waiting for the server event"})
+    controls.iceProgress = tabs["Ice Monster"]:CreateText({name = "Your progress", text = "No active fight"})
+    toggle("Ice Monster", "icePilot", "Auto Pilot", function(on) if not on then restorePilot() end end)
+    tabs["Ice Monster"]:CreateDropdown({name = "Pilot focus", options = {"Balanced", "Aim at boss", "Collect coins", "Collect power-ups"}, value = "Balanced", forgetState = true, callback = guarded("Pilot focus", function(value) iceMode = type(value) == "table" and value[1] or value end)})
+    toggle("Ice Monster", "iceLine", "Show Aim Line")
+    local function closestPickup(list, game)
+        local best, time = nil, math.huge
+        for _, item in ipairs(list or {}) do
+            if type(item.X) == "number" and type(item.Z) == "number" then
+                local seconds = (IceGameConfig.Fight.Origin.Z - item.Z) / math.max(game.LaneSpeed or 1, 1)
+                if seconds >= 0 and seconds <= 2 and seconds < time then best, time = item.X, seconds end
+            end
+        end
+        return best, time
+    end
+    local function pilotTarget(game)
+        local target = game:GetTargetX()
+        local coin, coinTime = closestPickup(game.Coins and game.Coins.Coins, game)
+        local power, powerTime = closestPickup(game.PowerUps and game.PowerUps.Pickups, game)
+        if iceMode == "Collect coins" then return coin or target end
+        if iceMode == "Collect power-ups" then return power or target end
+        if iceMode == "Balanced" then
+            if power and powerTime < 1.3 then return power end
+            if coin and coinTime < 0.8 then return coin end
+        end
+        return target
+    end
+    table.insert(connections, Run.RenderStepped:Connect(function()
+        if not alive then return end
+        local game = Ice.GetMinigame()
+        if not game or not game.Plane or not game:GetIsFlying() then restorePilot(); return end
+        if not flags.icePilot and not flags.iceLine then restorePilot(); return end
+        if not pilot or pilot.game ~= game then
+            restorePilot()
+            pilot = {game = game, plane = game.Plane, ownInput = rawget(game.Plane, "GetInput"), original = game.Plane.GetInput, oldLine = game.IsAimLineShown}
+            local state = pilot
+            state.wrapper = function(plane)
+                if not alive or not flags.icePilot or not game:GetIsFlying() then return state.original(plane) end
+                local target = math.clamp(pilotTarget(game), -IceGameConfig.Fight.HalfWidth, IceGameConfig.Fight.HalfWidth)
+                return math.clamp(((target - plane.X) * 5 - (plane.Velocity or 0) * 0.8) / math.max(IceGameConfig.Plane.Speed, 1), -1, 1)
+            end
+            game.Plane.GetInput = state.wrapper
+        end
+        game:SetAimLineShown(flags.iceLine)
+    end))
+    function Update.Refresh()
+        refreshFavorites(false); refreshSkins(false)
+        controls.capacity:Set(tostring(InventoryCap.CountUnplaced(data("Animals", {}))) .. " / " .. tostring(InventoryCap.Get()))
+        local today = Advent.Today()
+        local day = AdventConfig.Day(today)
+        controls.advent:Set(today < AdventConfig.FirstDay and "Opens December 1" or today > AdventConfig.LastDay and "Calendar ended" or ("Day " .. today .. ": " .. (day and day.Name or "Reward") .. "\n" .. (Advent.CanClaim(data("Advent", {}), today) and "Ready to claim" or "Claimed")))
+        local skin = Skins.EquippedOf(data("BaseSkins", {}))
+        controls.skinInfo:Set((skin ~= "" and skin or "Default") .. " | Cash multiplier " .. tostring(Skins.CashMultiplier(me)))
+        local game = Ice.GetMinigame()
+        controls.ice:Set(game and "Fight active" or Ice.GetIsActive() and "Event cutscene" or "Waiting for the server event")
+        local ice = data("IceMonster", {})
+        local live = game and game:GetProgress() or ice
+        controls.iceProgress:Set("Damage: " .. tostring(live.Damage or 0) .. " | Hits: " .. tostring(live.Hits or 0) .. "\nCoins: " .. tostring(ice.Coins or 0) .. " | Reward milestones: " .. tostring(live.Claimed or 0))
+    end
+    Update.Advent = function() claimAdvent(false) end
+    Update.Diagnostics = function() return {adventClaims = metrics.adventClaims, adventDay = Advent.Today(), iceActive = Ice.GetIsActive()} end
+    Update.Tests = {Eligible = eligible, PilotTarget = pilotTarget, Refresh = Update.Refresh, RefreshFavorites = refreshFavorites, RefreshSkins = refreshSkins, SetFavorites = setFavorites, ClaimAdvent = claimAdvent}
+    Update.Inputs = {favorites = controls.favorites, skin = controls.skin, food = controls.food}
+end
+
+
+-- Current event integrations, checked against place version 1306.
+do
+    local Pass = module(Shared, "ChristmasPass")
+    local PassConfig = module(Config, "ChristmasPassConfig")
+    local Snow = module(Shared, "SnowGlobe")
+    local Ski = module(Controllers, "SkiChaseEventController")
+    local SkiConfig = module(Config, "SkiChaseConfig")
+    local Live = module(Shared, "LiveEventState")
+    local Retired = module(Config, "RetiredEventsConfig")
+    local Calendar = module(Shared, "Advent")
+    local recentClaims = {}
+    local metrics = {passClaims = 0, snowReveals = 0}
+    local oldBusy, oldRefresh, oldDiagnostics = Update.EventBusy, Update.Refresh, Update.Diagnostics
+
+    function Update.EventBusy()
+        return oldBusy() or Ski.GetIsActive() or Live.GetIsAnyActive()
+            or Client.SnowGlobeOpen or Client.ChristmasPassOpen
+    end
+    local function duration(seconds)
+        local total = math.max(0, math.ceil(tonumber(seconds) or 0))
+        local days = math.floor(total / 86400)
+        local hours = math.floor(total % 86400 / 3600)
+        local minutes = math.floor(total % 3600 / 60)
+        if days > 0 then return string.format("%dd %dh", days, hours) end
+        if hours > 0 then return string.format("%dh %dm", hours, minutes) end
+        return string.format("%dm %ds", minutes, total % 60)
+    end
+    local function passClaims(progress, week)
+        local result = {}
+        if type(progress) ~= "table" or not week or week < 1 or tonumber(progress.Week) ~= week then return result end
+        local function add(action, key, ...)
+            table.insert(result, {action = action, key = action .. ":" .. tostring(key), args = {...}})
+        end
+        for index in ipairs(PassConfig.Playtime) do
+            if Pass.PlaytimeReached(progress.PlaySeconds, index) and not Pass.Flag(progress.Claimed, index) then
+                add("ClaimPlaytime", index, index, "Free")
+            end
+        end
+        for _, key in ipairs(Pass.PartTasks(Pass.Part(week))) do
+            local tier, count = Pass.TaskState(progress, key)
+            local spec = PassConfig.TaskList[key]
+            if spec and tier <= #spec.Tiers then
+                local target = Pass.TierOf(key, tier)
+                if target and count >= target then add("ClaimTask", key .. ":" .. tier, key) end
+            end
+        end
+        if tonumber(progress.Day) == Pass.Day() then
+            local claimed = 0
+            for _, goal in ipairs(PassConfig.Daily) do
+                local count, done = Pass.DailyState(progress, goal.Key)
+                if done then claimed += 1
+                elseif count >= goal.Target then add("ClaimDaily", goal.Key, goal.Key) end
+            end
+            if claimed == #PassConfig.Daily and progress.DailyAll ~= true then add("ClaimDaily", "All", "All") end
+        end
+        local goal = Pass.Weekly(week)
+        local weekly = progress.Weekly
+        if goal and type(weekly) == "table" and weekly.Claimed ~= true and (tonumber(weekly.Count) or 0) >= goal.Target then
+            add("ClaimWeekly", week)
+        end
+        return result
+    end
+    local function claimPass(manual)
+        if not Pass.IsLive() then if manual then notify("Christmas Pass", "The pass is unavailable or has ended.") end; return end
+        local week = Pass.Week()
+        local queue = passClaims(data("ChristmasPass", {}), week)
+        local count = 0
+        for _, item in ipairs(queue) do
+            if not free() or (not manual and not flags.passClaims) or Pass.Week() ~= week or not Pass.IsLive() then break end
+            local key = tostring(week) .. ":" .. tostring(Pass.Day()) .. ":" .. item.key
+            local pending = recentClaims[key]
+            if not pending or os.clock() - pending >= 10 then
+                local valid = false
+                for _, current in ipairs(passClaims(data("ChristmasPass", {}), week)) do
+                    if current.key == item.key then valid = true; break end
+                end
+                if valid then
+                    local result = invoke("ChristmasPass_Action", item.action, table.unpack(item.args))
+                    if report("Christmas Pass", result) then
+                        recentClaims[key] = os.clock()
+                        metrics.passClaims += 1
+                        count += 1
+                        lastAction = "Christmas Pass reward claimed"
+                    else break end
+                    if count >= 10 then break end
+                    task.wait(0.35)
+                end
+            end
+        end
+        if manual then notify("Christmas Pass", count > 0 and ("Claimed " .. count .. " earned rewards.") or "No earned rewards ready to claim.") end
+    end
+    local function revealSnow(manual)
+        if not Snow.State().Open or not Snow.IsEligible(me) then
+            if manual then notify("Snow Globe", "Unlock the Snow Globe in the game while the event is open.") end
+            return
+        end
+        local fusion = Snow.Fusion(data("SnowGlobe", {}))
+        if not fusion or not fusion.Ready then
+            if manual then notify("Snow Globe", fusion and ("Fusion ready in " .. duration(fusion.Left) .. ".") or "No completed fusion to reveal.") end
+            return
+        end
+        if not free() or (not manual and not flags.snowReveal) then return end
+        if report("Snow Globe", invoke("SnowGlobe_Action", "Reveal")) then
+            metrics.snowReveals += 1
+            lastAction = "Snow Globe fusion revealed"
+            notify("Snow Globe", "Completed fusion collected.")
+        end
+    end
+    local function openEvent(name)
+        if Client.Busy or Live.GetIsAnyActive() or Ski.GetIsActive() then
+            notify("Events", "Finish the current game action first."); return
+        end
+        local controller = module(Controllers, name)
+        local opened = controller.Open()
+        if opened == false or not controller.IsOpen() then notify("Events", "This menu is locked or unavailable right now.") end
+    end
+    local function manualAction(name, callback)
+        if not free() or jobs.utility or jobs.throw or jobs.training or transaction or confirmation then
+            notify(name, "Finish the current action first."); return
+        end
+        runOnce("utility", callback)
+    end
+    controls.events = tabs.Events:CreateText({name = "Current events", text = "Checking server state"})
+    controls.retiredEvents = tabs.Events:CreateText({name = "Event changes", text = "Deep Freeze ended. Current events are checked from game state."})
+    controls.pass = tabs["Christmas Pass"]:CreateText({name = "Pass status", text = "Loading"})
+    controls.passProgress = tabs["Christmas Pass"]:CreateText({name = "Your rewards", text = "Loading"})
+    toggle("Christmas Pass", "passClaims", "Auto Claim Earned Rewards")
+    button("Christmas Pass", "Claim earned rewards", function() manualAction("Christmas Pass", function() claimPass(true) end) end)
+    button("Christmas Pass", "Open Christmas Pass", function() openEvent("ChristmasPassController") end)
+    controls.snow = tabs["Snow Globe"]:CreateText({name = "Event status", text = "Loading"})
+    controls.snowProgress = tabs["Snow Globe"]:CreateText({name = "Fusion progress", text = "Loading"})
+    toggle("Snow Globe", "snowReveal", "Auto Collect Completed Fusion")
+    button("Snow Globe", "Collect completed fusion", function() manualAction("Snow Globe", function() revealSnow(true) end) end)
+    button("Snow Globe", "Open Snow Globe", function() openEvent("SnowGlobeController") end)
+    controls.ski = tabs["Ski Chase"]:CreateText({name = "Server event", text = "Waiting for the server event"})
+    controls.skiProgress = tabs["Ski Chase"]:CreateText({name = "Your progress", text = "Loading"})
+    controls.skiRewards = tabs["Ski Chase"]:CreateText({name = "Next milestone", text = "Loading"})
+
+    local function refreshCurrentEvents()
+        local now = workspace:GetServerTimeNow()
+        local names = Live.GetActiveNames()
+        table.sort(names)
+        local snow, week = Snow.State(), Pass.Week()
+        controls.events:Set("Christmas Pass: " .. (Pass.IsLive() and "Live" or "Unavailable")
+            .. "\nSnow Globe: " .. (snow.Open and "Live" or snow.Ended and "Ended" or "Unavailable")
+            .. "\nServer minigames: " .. (#names > 0 and table.concat(names, ", ") or "Waiting for the next event")
+            .. "\nAdvent: " .. (Calendar.IsOver() and "Ended" or Calendar.IsReleased() and ("Day " .. tostring(Calendar.Today())) or "Unavailable"))
+        local retired = {}
+        local displayNames = {BensDream = "Ben's Dream", RingRush = "Ring Rush", SandwichStack = "Sandwich Stack"}
+        for name, ended in pairs(Retired.Events or {}) do if ended then table.insert(retired, displayNames[name] or name) end end
+        table.sort(retired)
+        controls.retiredEvents:Set("Deep Freeze has ended.\nRetired events: " .. table.concat(retired, ", "))
+        local pass = data("ChristmasPass", {})
+        controls.pass:Set(Pass.IsLive() and ("Live | Week " .. tostring(week) .. " | Ends in " .. duration(Pass.EndsAt() - Pass.Now())) or "Unavailable or ended")
+        controls.passProgress:Set("Snowflakes: " .. tostring(pass.Snowflakes or 0) .. " | Presents: " .. tostring(pass.Presents or 0)
+            .. "\nPlaytime: " .. duration(pass.PlaySeconds) .. " | Earned rewards ready: " .. #passClaims(pass, week)
+            .. "\nRewards claimed this session: " .. metrics.passClaims)
+        controls.snow:Set((snow.Open and "Live" or snow.Ended and "Ended" or "Unavailable")
+            .. (snow.EndsAt and " | Ends in " .. duration(snow.EndsAt - now) or "")
+            .. "\n" .. (Snow.IsEligible(me) and "Unlocked" or "Unlock the event in the game first"))
+        local progress = data("SnowGlobe", {})
+        local fusion = Snow.Fusion(progress)
+        controls.snowProgress:Set("Fusions: " .. Snow.Fusions(progress) .. " | Boards: " .. tostring(progress.Boards or 0)
+            .. "\n" .. (fusion and (fusion.Ready and "Fusion ready to collect" or "Fusion ready in " .. duration(fusion.Left)) or "No fusion in progress"))
+        local ski = data("SkiChase", {})
+        local active = Ski.GetIsActive()
+        local stage = workspace:GetAttribute("LiveEventStage_SkiChase")
+        controls.ski:Set(active and ("Event active" .. (stage and " | " .. tostring(stage) or "")) or "Waiting for the server event")
+        controls.skiProgress:Set("Points: " .. tostring(ski.Points or 0) .. " | Best: " .. tostring(ski.Best or 0)
+            .. "\nDistance: " .. tostring(math.floor(tonumber(ski.Distance) or 0)) .. " | Lives: " .. tostring(ski.Lives or 0)
+            .. "\nAnimals: " .. tostring(ski.Animals or 0) .. " | Milestones: " .. tostring(ski.Claimed or 0))
+        local nextMilestone
+        for _, milestone in ipairs(SkiConfig.Milestones) do
+            if (tonumber(ski.Points) or 0) < milestone.Points then nextMilestone = milestone; break end
+        end
+        controls.skiRewards:Set(nextMilestone and (tostring(nextMilestone.Points) .. " points: " .. nextMilestone.Kind) or "All point milestones reached")
+        for key, at in pairs(recentClaims) do if os.clock() - at > 30 then recentClaims[key] = nil end end
+    end
+    function Update.Refresh()
+        oldRefresh()
+        refreshCurrentEvents()
+    end
+    function Update.Diagnostics()
+        local info = oldDiagnostics()
+        info.passLive, info.passWeek, info.passClaims = Pass.IsLive(), Pass.Week(), metrics.passClaims
+        info.snowOpen, info.snowEligible, info.snowReveals = Snow.State().Open, Snow.IsEligible(me), metrics.snowReveals
+        info.skiActive, info.activeEvents = Ski.GetIsActive(), Live.GetActiveNames()
+        return info
+    end
+    Update.PassClaims = function() claimPass(false) end
+    Update.SnowReveal = function() revealSnow(false) end
+    Update.Tests.PurchaseTarget = purchaseTarget
+    Update.Tests.ApproachPurchase = approachPurchase
+    Update.Tests.InvokePurchase = invokePurchase
+    Update.Tests.PassClaims = passClaims
+    Update.Tests.Refresh = Update.Refresh
+    Update.Tests.RefreshCurrentEvents = refreshCurrentEvents
+    Update.Tests.ClaimPass = claimPass
+    Update.Tests.RevealSnow = revealSnow
+    Update.Tests.EventBusy = Update.EventBusy
+    button("Events", "Refresh event status", refreshCurrentEvents)
+end
+
+
+local last = {}
+local function due(key, seconds)
+    local now = os.clock()
+    if not last[key] or now - last[key] >= seconds then last[key] = now; return true end
+    return false
+end
+local utilityCursor = 0
+local utilityPlan = {
+    {key = "upgrade", period = 2, fn = upgradeStand},
+    {key = "buyBest", period = 2, fn = buyBestFood},
+    {key = "buySelected", period = 2, fn = function() if selectedFood then buyFood(selectedFood, "buySelected") end end},
+    {key = "bestFood", period = 2, fn = equipBestFood},
+    {key = "bestAnimals", period = 3, fn = function() if report("Equip Best", invoke("Plot_EquipBest")) then lastAction = "Best animals equipped" end end},
+    {key = "fence", period = 3, fn = upgradeFence},
+    {key = "rewards", period = 5, fn = claimRewards},
+    {key = "passClaims", period = 4, fn = Update.PassClaims},
+    {key = "snowReveal", period = 5, fn = Update.SnowReveal},
+    {key = "advent", period = 15, fn = Update.Advent},
+}
+local freeSince
+local function pendingSales()
+    if not flags.sellAll and not flags.sellSelected then return false end
+    for _, entry in pairs(inventory()) do
+        if flags.sellAll or selectedAnimals[keyFor(entry)] then return true end
+    end
+    return false
+end
+task.spawn(function()
+    while alive and not W.unloaded do
+        local ok, err = pcall(function()
+            if free() and not confirmation then
+                freeSince = freeSince or os.clock()
+                if not jobs.utility and not jobs.throw and not jobs.training and not movement and not transaction then
+                    if pendingSales() and due("selling", 2) then
+                        runOnce("utility", function() if flags.sellAll then sellAll(nil, true) else sellSelected() end end)
+                    elseif os.clock() - freeSince >= 1.6 and flags.autoThrow and due("throw", 1) then
+                        runOnce("throw", throwOnce)
+                    elseif os.clock() - freeSince >= 1.6 and flags.pullups and due("training", 2) then
+                        runOnce("training", train)
+                    else
+                        for _ = 1, #utilityPlan do
+                            utilityCursor = utilityCursor % #utilityPlan + 1
+                            local item = utilityPlan[utilityCursor]
+                            if flags[item.key] and due(item.key, item.period) then runOnce("utility", item.fn); break end
+                        end
+                    end
+                end
+            else
+                freeSince = nil
+                if flags.upgrade and ownedTraining and Client.Busy == "Training" and not jobs.utility and not jobs.training and not jobs.throw and not movement and due("upgrade", 2) then runOnce("utility", upgradeStand) end
+            end
+            if due("display", 1) then
+                refreshInventory(false)
+                local held, placed = 0, 0
+                for _, entry in pairs(data("Animals", {})) do if entry.Placed then placed += 1 else held += 1 end end
+                local food = Foods.Get(data("EquippedFood", 1))
+                local stand = Stands.Get(data("Stand", 0))
+                controls.status:Set(tostring(Client.Busy or lastAction))
+                controls.stats:Set(NumberFormat.Money(data("Money", 0)) .. " | Level " .. tostring(data("Level", 1)) .. "\nFood: " .. (food and food.Name or "None") .. " | Stand: " .. (stand and stand.Name or "None") .. "\nInventory: " .. held .. " | Placed: " .. placed)
+                local elapsed = math.floor(os.clock() - started)
+                controls.session:Set(string.format("%d:%02d elapsed | %d throws | %d sold", math.floor(elapsed / 60), elapsed % 60, completed, totalSold))
+                Update.Refresh()
+            end
+        end)
+        if not ok then notify("Lunyx Hub", tostring(err):sub(1, 160), 20) end
+        task.wait(0.3)
+    end
+    cleanup()
+end)
+
+G.__LunyxFood = {Window = W, Flags = flags, Controls = toggles, Actions = actions, Cleanup = cleanup, Inventory = inventory, Selected = function() return selectedAnimals end, Update = Update, Inputs = controls, Jobs = jobs, Diagnostics = function() return {meter = lastMeterScore, continues = autoContinues, continueInstalled = continueIndex ~= nil, throws = completed, version = VERSION, alive = alive, actionEpoch = actionEpoch, transaction = transaction, gameVersion = game.PlaceVersion, testedVersion = TESTED_GAME_VERSION, movementActive = movement ~= nil, movementOwner = movement and movement.owner or nil, update = Update.Diagnostics()} end}
+for _, tab in pairs(W.tabs) do
+    if type(tab) == "table" and tab.elements then
+        for _, element in pairs(tab.elements) do
+            element.description = nil
+            if element.descriptor and element.descriptor.main then
+                element.descriptor.main.Visible = false
+                if element.descriptor.titleLabel then element.descriptor.titleLabel.Text = "" end
+            end
+        end
+    end
+end
+tabs.Home:Select()
+notify("Lunyx Hub", "Throw Food loaded. All automation starts off.")
+
+
+end, debug.traceback)
+if not startupOK then
+    if startupCleanup then pcall(startupCleanup) end
+    error("Lunyx Hub startup failed: " .. tostring(startupError), 0)
+end
