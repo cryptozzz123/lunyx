@@ -1,0 +1,18 @@
+local placeId = game.PlaceId
+ 
+if placeId == 205224386 then
+    -- Hide and Seek Extreme
+    loadstring(game:HttpGet("https://pastebin.com/raw/Jzeec8cr"))()
+elseif placeId == 90568084448279 then
+    -- FPS One Tap
+    loadstring(game:HttpGet("https://pastebin.com/raw/pM9XYSdg"))()
+elseif placeId == 83312952548612 then
+    -- Troll is a pinning tower 2
+    loadstring(game:HttpGet("https://pastebin.com/raw/9hByvQgQ"))()
+elseif placeId == 120219252362013 then
+    -- Throw Food For Animals
+    loadstring(game:HttpGet("https://pastebin.com/raw/PxbHi2q9"))()
+elseif placeId == 134649509355224 then
+    -- Snipe For Animals
+    loadstring(game:HttpGet("https://pastebin.com/raw/76fgy6rg"))()
+end
