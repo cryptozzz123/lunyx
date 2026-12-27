@@ -2,17 +2,17 @@ local placeId = game.PlaceId
  
 if placeId == 205224386 then
     -- Hide and Seek Extreme
-    loadstring(game:HttpGet("https://pastebin.com/raw/Jzeec8cr"))()
+    loadstring(game:HttpGet("https://raw.githubusercontent.com/cryptozzz123/lunyx/refs/heads/main/has"))()
 elseif placeId == 90568084448279 then
     -- FPS One Tap
-    loadstring(game:HttpGet("https://pastebin.com/raw/pM9XYSdg"))()
+    loadstring(game:HttpGet("https://raw.githubusercontent.com/cryptozzz123/lunyx/refs/heads/main/tap"))()
 elseif placeId == 83312952548612 then
     -- Troll is a pinning tower 2
-    loadstring(game:HttpGet("https://pastebin.com/raw/9hByvQgQ"))()
+    loadstring(game:HttpGet("https://raw.githubusercontent.com/cryptozzz123/lunyx/refs/heads/main/tiapt"))()
 elseif placeId == 120219252362013 then
     -- Throw Food For Animals
-    loadstring(game:HttpGet("https://pastebin.com/raw/PxbHi2q9"))()
+    loadstring(game:HttpGet("https://raw.githubusercontent.com/cryptozzz123/lunyx/refs/heads/main/tffb"))()
 elseif placeId == 134649509355224 then
     -- Snipe For Animals
-    loadstring(game:HttpGet("https://pastebin.com/raw/76fgy6rg"))()
+    loadstring(game:HttpGet("https://raw.githubusercontent.com/cryptozzz123/lunyx/refs/heads/main/sfa"))()
 end
