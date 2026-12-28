@@ -1,4 +1,4 @@
--- Lunyx Hub / Rayfield Gen 2 / v.1.2.0.Beta / place 134649509355224
+-- Lunyx Hub / Rayfield Gen 2 / v.1.3.1.Beta / place 134649509355224
 -- Normal UI input, native training, tween travel. No fabricated server requests.
 local Players=game:GetService('Players')
 local Run=game:GetService('RunService')
@@ -53,7 +53,7 @@ local function uiGuard(object,names)
     return object
 end
 uiGuard(library,{'CreateWindow'})
-local rawWindow=library:CreateWindow({name='Lunyx Hub',subtitle='v.1.2.0.Beta',showName='Lunyx',sidebarLayout=true,theme='amethyst',configuration={autoSave=false,autoLoad=false}})
+local rawWindow=library:CreateWindow({name='Lunyx Hub',subtitle='v.1.3.1.Beta',showName='Lunyx',sidebarLayout=true,theme='amethyst',configuration={autoSave=false,autoLoad=false}})
 uiGuard(rawWindow,{'_bindLocale','_runGuarded','CreateTab','Notify','Hide','Show','ToggleHide','Unload','Popup'})
 local window=rawWindow
 local uiParent=(type(gethui)=='function' and gethui()) or game:GetService('CoreGui')
@@ -162,7 +162,7 @@ S.SellConfirmationOpen=false
 S.SoldCount=0
 local petsStatus,sellStatus,inventoryDropdown
 local chosenPets={}
-local E: any={Request=nil,AutoTreasure=false,AutoHold=false,Aim=nil,NextShot=0,Held=nil,Key=nil,Prompt=nil}
+local E: any={Request=nil,AutoTreasure=false,DodgeTreasure=false,AutoHold=false,Aim=nil,NextShot=0,Held=nil,Key=nil,Prompt=nil}
 function E.release()
     if E.Touch then pcall(function() VIM:SendTouchEvent(91,2,E.Touch.X,E.Touch.Y) end);E.Touch=nil end
     if E.Key then pcall(function() VIM:SendKeyEvent(false,E.Key,false,game) end);E.Key=nil end
@@ -251,8 +251,9 @@ local function pause(seconds,pass)
 end
 local function setMode(mode)
     if mode~='Idle' then
-        E.release();E.Request=nil;E.Aim=nil;E.AutoTreasure=false;E.AutoHold=false
-        for _,key in ipairs({'TreasureAssist','MineHold'}) do if controls[key] then controls[key]:Set(false,true) end end
+        if E.cancelTreasure then E.cancelTreasure() end
+        E.release();E.Request=nil;E.Aim=nil;E.AutoTreasure=false;E.DodgeTreasure=false;E.AutoHold=false
+        for _,key in ipairs({'GoldChestFarm','DragonDodge','MineHold'}) do if controls[key] then controls[key]:Set(false,true) end end
     end
     if S.Mode==mode then return end
     S.Epoch+=1;S.Mode=mode;aim=nil
@@ -268,7 +269,8 @@ local function setMode(mode)
 end
 local travelRequest
 local function stop()
-    E.release();travelRequest=nil;E.Request=nil;E.AutoTreasure=false;E.AutoHold=false;E.Aim=nil
+    if E.cancelTreasure then E.cancelTreasure() end
+    E.release();travelRequest=nil;E.Request=nil;E.AutoTreasure=false;E.DodgeTreasure=false;E.AutoHold=false;E.Aim=nil
     S.Epoch+=1;S.Mode='Idle';S.Buy=false;S.BuyUnlocked=false;aim=nil
     exitRequested=true;tripReturn=nil
     S.AutoBest=false;S.AutoEquipAfter=false;S.SellAll=false;S.SellAllAuthorized=false
@@ -290,7 +292,7 @@ local function visible(object)
     end
     return object.AbsoluteSize.X>3 and object.AbsoluteSize.Y>3
 end
-local function clickAt(position,pass)
+local function clickAt(position,pass,beforePress)
     identity()
     if not valid(pass) then return false end
     if S.SellConfirmationOpen then return false end
@@ -298,6 +300,7 @@ local function clickAt(position,pass)
     if hubCovers(position) then note('Move the hub aside or hide it manually with Lunyx to allow this game button.');return false end
     local sent=false
     if mobile then
+        if beforePress and not beforePress() then return false end
         E.Touch=position
         local ok=pcall(function()
             VIM:SendTouchEvent(91,0,position.X,position.Y)
@@ -312,6 +315,7 @@ local function clickAt(position,pass)
         VIM:SendMouseMoveEvent(position.X,position.Y,game)
         Run.RenderStepped:Wait()
         if not valid(pass) or UIS:GetFocusedTextBox() or hubCovers(position) then return false end
+        if beforePress and not beforePress() then return false end
         E.Held=position
         local ok,err=pcall(function()
             VIM:SendMouseButtonEvent(position.X,position.Y,0,true,game,0)
@@ -363,19 +367,19 @@ end
 local function currentGun()
     local root,h=char()
     if not root then return nil end
-    local current=me:GetAttribute('GunId')
+    local current=tonumber(me:GetAttribute('GunId'))
     local chosen
     for _,container in pairs({me.Character,me:FindFirstChildOfClass('Backpack')}) do
         for _,tool in ipairs(container:GetChildren()) do
-            if tool:IsA('Tool') and type(tool:GetAttribute('GunId'))=='number' then
-                if tool:GetAttribute('GunId')==current then chosen=tool;break end
+            if tool:IsA('Tool') and tonumber(tool:GetAttribute('GunId')) and tool:FindFirstChild('Handle') then
+                if tonumber(tool:GetAttribute('GunId'))==current then chosen=tool;break end
                 if current==nil and not chosen then chosen=tool end
             end
         end
-        if chosen and chosen:GetAttribute('GunId')==current then break end
+        if chosen and tonumber(chosen:GetAttribute('GunId'))==current then break end
     end
     if chosen and chosen.Parent~=me.Character then h:EquipTool(chosen) end
-    if chosen and (chosen.Parent~=me.Character or not chosen.Enabled) then return nil end
+    if chosen and chosen.Parent~=me.Character then return nil end
     return chosen
 end
 local multipliers={K=1e3,M=1e6,B=1e9,T=1e12,QA=1e15,QI=1e18,SX=1e21,SP=1e24}
@@ -893,6 +897,73 @@ local function shootingPoint()
     end
     return nil
 end
+function E.invalidateHunt()
+    aim=nil;huntGun=nil;shotAt=0;scopeRetryAt=0;gunChangedAt=os.clock()
+    E.HuntDirty=true;E.HuntGeneration=(E.HuntGeneration or 0)+1
+    E.HuntWeapon=nil;E.HuntWeaponId=nil;E.HuntHandle=nil;E.HuntMisses=0
+end
+function E.scopeBinding()
+    if type(debug.getupvalues)~='function' then return nil end
+    for _,value in pairs(debug.getupvalues(NativeScope.isActive)) do
+        if type(value)=='table' and typeof(value.tool)=='Instance' and value.root then return value end
+    end
+end
+function E.weaponMatches(gun,id,handle)
+    return gun and gun.Parent==me.Character and tonumber(gun:GetAttribute('GunId'))==id
+        and tonumber(me:GetAttribute('GunId'))==id and gun:FindFirstChild('Handle')==handle
+        and handle and handle.Parent==gun
+end
+function E.ensureHuntScope(gun,pass)
+    local id=tonumber(gun:GetAttribute('GunId'))
+    local handle=gun:FindFirstChild('Handle')
+    if not handle or not handle:IsA('BasePart') or not E.weaponMatches(gun,id,handle) then return false end
+    if E.HuntWeapon~=gun or E.HuntWeaponId~=id or E.HuntHandle~=handle then
+        E.invalidateHunt()
+        E.HuntWeapon=gun;E.HuntWeaponId=id;E.HuntHandle=handle;huntGun=gun
+    end
+    if os.clock()-gunChangedAt<.35 then return false end
+    local binding=E.scopeBinding()
+    if NativeScope.isActive() and binding and binding.tool~=gun then E.HuntDirty=true end
+    if NativeScope.isActive() and not E.HuntDirty then return true end
+    if os.clock()<scopeRetryAt or not valid(pass) or me:GetAttribute('OnScopeLine')~=true or NativeScope.inScene() then return false end
+    scopeRetryAt=os.clock()+1
+    if NativeScope.isActive() then NativeScope.exit() end
+    if not E.weaponMatches(gun,id,handle) then return false end
+    local root=char();local line,distance
+    if not root then return false end
+    for _,part in ipairs(ScopeReach.lines()) do
+        if part:IsA('BasePart') then
+            local d=(part.Position-root.Position).Magnitude
+            if not distance or d<distance then line=part;distance=d end
+        end
+    end
+    if not line then note('Waiting for the native shooting line.');return false end
+    local _,facing=ScopeReach.lineOf(line)
+    local visuals=requireGame(shared:FindFirstChild('GunVisuals'))
+    local entered,reason=NativeScope.enter({yaw=math.atan2(-facing.X,-facing.Z),pitch=math.rad(visuals.Scope.Zone.PitchDegrees),introDelay=0})
+    identity()
+    if not entered then note('Waiting for the new weapon scope: '..tostring(reason));return false end
+    E.HuntDirty=false;E.HuntMisses=0
+    note('Scope rebound to '..gun.Name..' [ID '..id..'].')
+    return pause(.2,pass) and E.weaponMatches(gun,id,handle) and NativeScope.isActive()
+end
+function E.alignHunt(target)
+    local camera=workspace.CurrentCamera
+    if not camera or not target or not target.Parent then return false end
+    local delta=target.Position-camera.CFrame.Position
+    if delta.Magnitude<.1 then return false end
+    camera.CFrame=CFrame.lookAt(camera.CFrame.Position,target.Position)
+    return true
+end
+function E.bindHuntCharacter(character)
+    if E.HuntAdded then E.HuntAdded:Disconnect() end
+    if E.HuntRemoved then E.HuntRemoved:Disconnect() end
+    E.invalidateHunt()
+    if not character then return end
+    E.HuntAdded=bind(character.ChildAdded,function(child) if child:IsA('Tool') then E.invalidateHunt() end end)
+    E.HuntRemoved=bind(character.ChildRemoved,function(child) if child:IsA('Tool') then E.invalidateHunt() end end)
+end
+
 local function animals(pass)
     S.Phase='Animals'
     if not finishCatch(pass) then return end
@@ -901,10 +972,6 @@ local function animals(pass)
     local root=char();if not root then note('Waiting for your character.');return end
     local gun=currentGun()
     if not gun then aim=nil;note('Waiting for the selected weapon tool.');return end
-    if gun~=huntGun then
-        huntGun=gun;gunChangedAt=os.clock();aim=nil;shotAt=0;scopeRetryAt=0
-    end
-    if os.clock()-gunChangedAt<.5 then note('Waiting for the new weapon to equip.');return end
     if me:GetAttribute('OnScopeLine')~=true then
         aim=nil;note('Tweening to the normal hunting line.')
         local line=path(workspace,'Spawn','ScopeLine')
@@ -915,24 +982,7 @@ local function animals(pass)
         pause(.6,pass)
     end
     if not valid(pass) or me:GetAttribute('OnScopeLine')~=true then return end
-    if not NativeScope.isActive() then
-        aim=nil
-        if os.clock()<scopeRetryAt then return end
-        scopeRetryAt=os.clock()+3
-        note('Reopening the hunting view for the equipped weapon.')
-        local line=path(workspace,'Spawn','ScopeLine')
-        if not line or not line:IsA('Model') then return end
-        local cf,size=line:GetBoundingBox()
-        local outside=CFrame.new(cf.Position+Vector3.new(0,3,-size.Z/2-8))
-        if not move(outside,pass) then return end
-        pause(.35,pass)
-        if not move(CFrame.new(cf.Position+Vector3.new(0,3,1.5)),pass) then return end
-        if not waitFor(function() return NativeScope.isActive() end,3,pass) then
-            note('Waiting for the native hunting view to reopen.');return
-        end
-        pause(.3,pass)
-    end
-    if gun.Parent~=me.Character or gun:GetAttribute('GunId')~=me:GetAttribute('GunId') then aim=nil;return end
+    if not E.ensureHuntScope(gun,pass) then aim=nil;return end
     if os.clock()<shotAt then return end
     aim=pickAnimal()
     if not aim then note('Waiting for a visible animal within your unlocked range.');return end
@@ -945,17 +995,31 @@ local function animals(pass)
     if not point then note('No unobstructed shooting input is available.');return end
     captureSnapshot=petSet()
     local before=tonumber(me:GetAttribute('Caught')) or 0
-    if clickAt(point,pass) then
+    local selectedTarget=aim
+    local weaponId,weaponHandle=E.HuntWeaponId,E.HuntHandle
+    local generation=E.HuntGeneration
+    local function beforePress()
+        local binding=E.scopeBinding()
+        return valid(pass) and S.Mode=='Animals' and generation==E.HuntGeneration
+            and E.weaponMatches(gun,weaponId,weaponHandle) and gun.Enabled
+            and NativeScope.isActive() and not NativeScope.inScene()
+            and (not binding or binding.tool==gun) and aim==selectedTarget
+            and E.alignHunt(selectedTarget)
+    end
+    if clickAt(point,pass,beforePress) then
         shotAt=os.clock()+S.Interval
         waitFor(function() return (tonumber(me:GetAttribute('Caught')) or 0)>before or enabled('CatchPopup') end,.8,pass)
         if (tonumber(me:GetAttribute('Caught')) or 0)>before or enabled('CatchPopup') then
             aim=nil;shotAt=os.clock()+3;note('Catch registered. Waiting for the native reveal.')
             finishCatch(pass)
-            modeAt=os.clock()+1
+            modeAt=os.clock()+1;E.HuntMisses=0
+        elseif valid(pass) and E.weaponMatches(gun,weaponId,weaponHandle) then
+            E.HuntMisses=(E.HuntMisses or 0)+1
+            if E.HuntMisses>=3 then E.HuntDirty=true;scopeRetryAt=0;E.HuntMisses=0 end
         end
     end
 end
-Run:BindToRenderStep('LunyxRealAim',Enum.RenderPriority.Camera.Value+10,function()
+Run:BindToRenderStep('LunyxRealAim',Enum.RenderPriority.Camera.Value+2,function()
     local eventTarget=E.Aim
     if S.Alive and eventTarget and eventTarget.Parent and not NativeShotCutscene.isPlaying() then
         local camera=workspace.CurrentCamera
@@ -968,13 +1032,13 @@ Run:BindToRenderStep('LunyxRealAim',Enum.RenderPriority.Camera.Value+10,function
     if NativeShotCutscene.isPlaying() then return end
     if me:GetAttribute('OnScopeLine')~=true or enabled('CatchPopup') then return end
     local camera=workspace.CurrentCamera
-    if camera and (aim.Position-camera.CFrame.Position).Magnitude>.1 then camera.CFrame=CFrame.lookAt(camera.CFrame.Position,aim.Position) end
+    if camera and E.weaponMatches(E.HuntWeapon,E.HuntWeaponId,E.HuntHandle) then E.alignHunt(aim) end
 end)
 local function toggle(tab,name,key,callback)
     local c=handle(tab:CreateToggle({name=name,value=false,forgetState=true,callback=callback}))
     controls[key]=c;return c
 end
-farm:CreateText({name='Farming',text='v.1.2.0.Beta | Rayfield Gen 2. Animal mode tweens to the scope line, ranks forward in-range animals by native estimated pet income, and checks the actual MAX RANGE before each shot. Toggles keep this window open.'})
+farm:CreateText({name='Farming',text='v.1.3.1.Beta | Rayfield Gen 2. Animal mode tweens to the scope line, ranks forward in-range animals by native estimated pet income, and checks the actual MAX RANGE before each shot. Toggles keep this window open.'})
 toggle(farm,'Auto Shoot For Animals','Animals',function(v) setMode(v and 'Animals' or (S.Mode=='Animals' and 'Idle' or S.Mode)) end)
 toggle(farm,'Auto Train Dummy','Training',function(v) setMode(v and 'Training' or (S.Mode=='Training' and 'Idle' or S.Mode)) end)
 farm:CreateSlider({name='Shot Interval',range={.7,3},increment=.1,value=1.2,forgetState=true,callback=function(v) S.Interval=v end})
@@ -1047,6 +1111,7 @@ function E.position(object)
     return nil
 end
 function E.queue(action)
+    if E.cancelTreasure then E.cancelTreasure() end
     E.release();E.Aim=nil
     S.Epoch+=1
     if activeTween then activeTween:Cancel();activeTween=nil end
@@ -1120,6 +1185,236 @@ function E.home(pass)
     local confirmed=waitFor(function() return me:GetAttribute('GMStep')=='None' end,12,pass)
     note(confirmed and 'Returned home from the mine.' or 'Return input sent; waiting for the game transition.')
 end
+function E.cancelTreasure()
+    local motion=E.TreasureMotion
+    if motion then
+        motion.tween:Cancel()
+        if activeTween==motion.tween then activeTween=nil end
+    end
+    E.TreasureMotion=nil;E.TreasureTarget=nil;E.Aim=nil
+end
+function E.loadTreasure()
+    if E.TreasureModules then return E.TreasureModules end
+    local folder=path(shared,'Events','TreasureChest')
+    local client=path(clientModules,'Events','TreasureChest')
+    if not folder or not client then return nil end
+    E.TreasureModules={
+        targets=requireGame(client:FindFirstChild('Targets')),
+        layout=requireGame(folder:FindFirstChild('Layout')),
+        battle=requireGame(folder:FindFirstChild('Battle')),
+        clock=requireGame(shared:FindFirstChild('Clock')),
+    }
+    return E.TreasureModules
+end
+function E.treasureContext()
+    local modules=E.loadTreasure();if not modules then return nil end
+    if enabled('TreasureChestMelee') and type(debug.getupvalues)=='function' then
+        for _,value in pairs(debug.getupvalues(modules.targets.aim)) do
+            if type(value)=='table' and typeof(value.surface)=='CFrame' and type(value.targets)=='table' and value.folder and value.folder.Parent then
+                local attacks={}
+                for _,mark in pairs(value.threats and value.threats.marks or {}) do
+                    if type(mark.attack)=='table' then table.insert(attacks,mark.attack) end
+                end
+                return {scene=value,surface=value.surface,attacks=attacks,modules=modules,vault=true}
+            end
+        end
+    end
+    local remote=path(E.Storage,'Remotes','TreasureBattle')
+    local root=char()
+    if remote and root and modules.battle.inHub(root.Position) and not NativeTakeover.inCutscene() then
+        local raw=remote:GetAttribute('State')
+        if type(raw)=='string' and raw~='' then
+            if E.TreasureBattleRaw~=raw then
+                local ok,state=pcall(function() return game:GetService('HttpService'):JSONDecode(raw) end)
+                E.TreasureBattleRaw=raw;E.TreasureBattleState=ok and state or nil
+            end
+            local state=E.TreasureBattleState
+            if type(state)=='table' and not state.wonAt and type(state.ends)=='number' and modules.clock.now()<state.ends then
+                return {surface=CFrame.identity,attacks=state.attacks or {},modules=modules,vault=false,state=state}
+            end
+        end
+    end
+end
+function E.attackRisk(context,attack,point,now,horizon)
+    if type(attack.start)~='number' or type(attack.hit)~='number' or type(attack.finish)~='number' or type(attack.r)~='number' then return false end
+    if now+horizon<attack.start or now>attack.finish+.12 or attack.kind=='Shed' then return false end
+    local battle=context.modules.battle
+    if attack.kind=='Wave' then
+        local first,last=battle.crest(attack,point)
+        return first~=nil and now<=last+.12 and now+horizon>=first-.12,true
+    end
+    if attack.ex and attack.ez then
+        local start=context.modules.layout.attackPoint(attack,math.max(now,attack.hit))
+        local delta=Vector3.new(attack.ex-start.X,0,attack.ez-start.Z)
+        local offset=Vector3.new(point.X-start.X,0,point.Z-start.Z)
+        local alpha=math.clamp(offset:Dot(delta)/math.max(.0001,delta:Dot(delta)),0,1)
+        local impact=math.max(now,attack.hit)+alpha*math.max(0,attack.finish-math.max(now,attack.hit))
+        return (offset-delta*alpha).Magnitude<=attack.r+3 and now+horizon>=impact-.12,false
+    end
+    local padded=table.clone(attack);padded.r+=3
+    local first,last=battle.contact(padded,point)
+    if first and now<=math.max(last,attack.finish)+.08 and now+horizon>=first-.12 then return true,false end
+    if attack.kind=='Slam' then
+        local waveFirst,waveLast=battle.crest(attack,point)
+        return waveFirst~=nil and now<=waveLast+.12 and now+horizon>=waveFirst-.12,true
+    end
+    return false,false
+end
+function E.treasureRisk(context,point,now,horizon)
+    local danger,jump=false,false
+    for _,attack in pairs(context.attacks) do
+        local hit,wave=E.attackRisk(context,attack,point,now,horizon)
+        danger=danger or hit;jump=jump or (hit and wave)
+    end
+    if context.state and context.state.phase=='Mash' then
+        local landing=context.state.phaseAt+context.modules.battle.MashDrop
+        if now<landing+.2 and now+horizon>=landing-.15 and context.modules.battle.inSlam(point) then danger=true end
+    end
+    return danger,jump
+end
+function E.treasureGround(context,localPoint,root,humanoid)
+    if context.vault then
+        if math.abs(localPoint.X)>135 or math.abs(localPoint.Z)>126 then return nil end
+    elseif math.abs(localPoint.X)>125 or localPoint.Z< -115 or localPoint.Z>25 then return nil end
+    local world=context.surface*localPoint
+    local params=RaycastParams.new()
+    params.FilterType=Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances={me.Character}
+    params.RespectCanCollide=true
+    local floor=workspace:Raycast(world+Vector3.new(0,7,0),Vector3.new(0,-16,0),params)
+    if not floor or floor.Normal.Y<.7 then return nil end
+    local destination=Vector3.new(world.X,floor.Position.Y+humanoid.HipHeight+root.Size.Y/2+.08,world.Z)
+    if math.abs(destination.Y-root.Position.Y)>5 then return nil end
+    local delta=destination-root.Position
+    if delta.Magnitude>.2 and workspace:Raycast(root.Position,delta,params) then return nil end
+    return destination
+end
+function E.treasurePathSafe(context,from,to,now,speed)
+    local distance=(to-from).Magnitude
+    for step=0,8 do
+        local alpha=step/8
+        if E.treasureRisk(context,from:Lerp(to,alpha),now+distance/speed*alpha,.09) then return false end
+    end
+    return true
+end
+function E.treasureSafePoint(context,root,humanoid,now)
+    local start=context.surface:PointToObjectSpace(root.Position)
+    local best,score
+    for _,radius in ipairs({12,24,40,64}) do
+        for index=0,15 do
+            local angle=index*math.pi/8
+            local candidate=start+Vector3.new(math.cos(angle)*radius,0,math.sin(angle)*radius)
+            if not E.treasureRisk(context,candidate,now+radius/96,.45) and E.treasurePathSafe(context,start,candidate,now,96) then
+                local world=E.treasureGround(context,candidate,root,humanoid)
+                if world then
+                    local cost=(world-root.Position).Magnitude
+                    if not score or cost<score then best=world;score=cost end
+                end
+            end
+        end
+        if best then break end
+    end
+    return best
+end
+function E.treasureTween(destination,speed,kind,root,context)
+    local motion=E.TreasureMotion
+    if motion and motion.tween.PlaybackState==Enum.PlaybackState.Playing and motion.kind==kind and (motion.goal-destination).Magnitude<3 then return end
+    E.cancelTreasure()
+    local delta=destination-root.Position
+    if delta.Magnitude<.4 then return end
+    local target=CFrame.new(destination)*root.CFrame.Rotation
+    local tween=TweenService:Create(root,TweenInfo.new(math.max(.08,delta.Magnitude/speed),Enum.EasingStyle.Linear),{CFrame=target})
+    E.TreasureMotion={tween=tween,root=root,goal=destination,kind=kind,surface=context.surface}
+    activeTween=tween;tween:Play()
+end
+function E.hitTreasure(pass,modules)
+    if os.clock()<(E.NextTreasureHit or 0) then return end
+    local point
+    if mobile then
+        local screen=gui('TreasureChestMelee')
+        if screen then
+            for _,button in ipairs(screen:QueryDescendants('GuiButton')) do
+                if visible(button) and button:GetFullName():find('TreasureSwing',1,true) then
+                    point=button.AbsolutePosition+button.AbsoluteSize/2+GuiService:GetGuiInset();break
+                end
+            end
+        end
+    else point=shootingPoint() end
+    if point and clickAt(point,pass) then E.NextTreasureHit=os.clock()+modules.layout.HitInterval+.04 end
+end
+function E.tickTreasure(pass)
+    if not (E.AutoTreasure or E.DodgeTreasure) then E.cancelTreasure();return false end
+    local context=E.treasureContext()
+    local root,humanoid=char()
+    if not context or not root or root.Anchored or humanoid.SeatPart or humanoid.PlatformStand or UIS:GetFocusedTextBox() or NativeTakeover.inCutscene() then
+        E.cancelTreasure();return false
+    end
+    local now=context.modules.clock.now()
+    if now<(tonumber(me:GetAttribute('TreasureStunUntil')) or 0) or me:GetAttribute('TreasureFrozen') then E.cancelTreasure();return true end
+    local motion=E.TreasureMotion
+    if motion and (motion.root~=root or motion.surface~=context.surface or motion.tween.PlaybackState~=Enum.PlaybackState.Playing) then E.cancelTreasure();motion=nil end
+    local localPoint=context.surface:PointToObjectSpace(root.Position)
+    if E.DodgeTreasure then
+        local danger,wave=E.treasureRisk(context,localPoint,now,.8)
+        if motion and not E.treasurePathSafe(context,localPoint,context.surface:PointToObjectSpace(motion.goal),now,motion.kind=='dodge' and 96 or 60) then danger=true end
+        if danger then
+            if wave and E.treasureRisk(context,localPoint,now,.28) then humanoid.Jump=true end
+            if motion and motion.kind=='dodge' then
+                local goal=context.surface:PointToObjectSpace(motion.goal)
+                if E.treasurePathSafe(context,localPoint,goal,now,96) and not E.treasureRisk(context,goal,now+(goal-localPoint).Magnitude/96,.45) then
+                    S.Phase='Dodging dragon attack';return true
+                end
+            end
+            local destination=E.treasureSafePoint(context,root,humanoid,now)
+            if destination then E.treasureTween(destination,96,'dodge',root,context) else E.cancelTreasure() end
+            S.Phase='Dodging dragon attack';return true
+        end
+        if motion and motion.kind=='dodge' then S.Phase='Dodging dragon attack';return true end
+    end
+    if not E.AutoTreasure or not context.vault then return E.DodgeTreasure==true end
+    local scene=context.scene
+    if scene.phase~='Piles' then E.cancelTreasure();return true end
+    local target=E.TreasureTarget and scene.targets[E.TreasureTarget]
+    local targetId=E.TreasureTarget
+    if not target then
+        local best
+        for id,row in pairs(scene.targets) do
+            if row.point and row.point.Parent and (row.damage or 0)<1 and os.clock()>=(E.TreasureBlocked and E.TreasureBlocked[id] or 0) then
+                local distance=(row.point.Position-root.Position).Magnitude
+                if not best or distance<best then target=row;targetId=id;best=distance end
+            end
+        end
+        E.TreasureTarget=targetId
+    end
+    if not target then E.cancelTreasure();note('Waiting for native gold chests to regrow.');return true end
+    S.Phase='Farming gold chests'
+    local inRange=context.modules.layout.melee(scene.phase,localPoint,scene.broken)
+    if inRange==targetId then
+        E.cancelTreasure();E.TreasureTarget=targetId
+        E.hitTreasure(pass,context.modules);return true
+    end
+    if motion and motion.kind=='farm' then return true end
+    local destination,best
+    for index=0,15 do
+        local angle=index*math.pi/8
+        local candidate=Vector3.new(target.center.X+math.cos(angle)*16,localPoint.Y,target.center.Z+math.sin(angle)*13)
+        if context.modules.layout.melee(scene.phase,candidate,scene.broken)==targetId and (not E.DodgeTreasure or E.treasurePathSafe(context,localPoint,candidate,now,60)) then
+            local world=E.treasureGround(context,candidate,root,humanoid)
+            if world then
+                local cost=(world-root.Position).Magnitude
+                if not best or cost<best then destination=world;best=cost end
+            end
+        end
+    end
+    if destination then
+        E.treasureTween(destination,60,'farm',root,context);E.TreasureTarget=targetId
+    else
+        E.TreasureBlocked=E.TreasureBlocked or {};E.TreasureBlocked[targetId]=os.clock()+2
+        E.TreasureTarget=nil;note('Waiting for a clear route to the gold.')
+    end
+    return true
+end
+
 function E.step(pass)
     E.Aim=nil;aim=nil
     local request=E.Request;E.Request=nil
@@ -1141,22 +1436,7 @@ function E.step(pass)
         if S.AutoContinue and not pendingContinue then pendingContinue=true;lastCatchAt=os.clock()-2 end
         continueAfterShot(pass);S.Phase='Event reveal';return
     end
-    if E.AutoTreasure and enabled('TreasureChestMelee') then
-        S.Phase='Treasure targets'
-        if not E.Targets then
-            local module=path(clientModules,'Events','TreasureChest','Targets')
-            if module then E.Targets=requireGame(module) end
-        end
-        local root=char();local target,distance
-        for _,part in ipairs(E.Targets and E.Targets.aim() or {}) do
-            if root and typeof(part)=='Instance' and part:IsA('BasePart') and part.Parent then
-                local d=(part.Position-root.Position).Magnitude
-                if not distance or d<distance then target=part;distance=d end
-            end
-        end
-        if target then E.shoot(target,pass) else note('Waiting for native Treasure Chest targets.') end
-        return
-    end
+    if E.tickTreasure(pass) then return end
     local step=me:GetAttribute('GMStep')
     if E.AutoHold and type(step)=='string' and step~='None' then
         local disc=path(gui('GoldMineHud'),'HoldButton','Pop','Disc')
@@ -1176,13 +1456,20 @@ function E.updateStatus()
     local remote=E.remote()
     local spent=tonumber(me:GetAttribute('ChestSpentUntil')) or 0
     local clock=tonumber(E.Storage:GetAttribute('ServerClock')) or workspace:GetServerTimeNow()
-    E.TreasureStatus:Set('Active: '..tostring(remote and remote:GetAttribute('EventActive')==true)..' | Open: '..tostring(remote and remote:GetAttribute('Open')==true)..'\nStage: '..tostring(remote and remote:GetAttribute('Stage') or 'unavailable')..'\nEntry cooldown: '..math.max(0,math.ceil(spent-clock))..'s | Target assist: '..tostring(E.AutoTreasure))
+    E.TreasureStatus:Set('Active: '..tostring(remote and remote:GetAttribute('EventActive')==true)..' | Open: '..tostring(remote and remote:GetAttribute('Open')==true)..'\nStage: '..tostring(remote and remote:GetAttribute('Stage') or 'unavailable')..'\nEntry cooldown: '..math.max(0,math.ceil(spent-clock))..'s | Gold farm: '..tostring(E.AutoTreasure)..' | Dodge: '..tostring(E.DodgeTreasure))
     local rift=workspace:FindFirstChild('GoldMineRift')
     E.MineStatus:Set('Gold currency update: '..tostring(E.Storage:GetAttribute('GoldMineGold')==true)..'\nRift open: '..tostring(rift and rift:GetAttribute('Open')==true)..' | Step: '..tostring(me:GetAttribute('GMStep') or 'None')..'\nGoblin Gold: '..tostring(me:GetAttribute('GoblinGold') or 0)..' | Press payout: '..tostring(me:GetAttribute('GMPressPayout') or 0))
 end
 E.TreasureTab:CreateButton({name='Shoot Open Chest Entrance',callback=function() E.queue('Treasure') end})
-toggle(E.TreasureTab,'Assist Native Chest Targets','TreasureAssist',function(value) E.AutoTreasure=value;E.Aim=nil;if value then setMode('Idle') end end)
-E.TreasureTab:CreateText({name='Chest Controls',text='Entry checks the live opening and your cooldown. Target assistance aims at the native vault targets and sends normal clicks. Movement and boss phases use the native event controls. Normal farming pauses while you are inside.'})
+toggle(E.TreasureTab,'Auto Farm Gold Chests','GoldChestFarm',function(value)
+    E.AutoTreasure=value;E.cancelTreasure();S.Epoch+=1
+    if value then setMode('Idle') end
+end)
+toggle(E.TreasureTab,"Dodge Dragon's Attacks (Recommended)",'DragonDodge',function(value)
+    E.DodgeTreasure=value;E.cancelTreasure();S.Epoch+=1
+    if value then setMode('Idle') end
+end)
+E.TreasureTab:CreateText({name='Chest Controls',text='Auto Farm Gold Chests tweens into melee range and hits the native gold targets. Recommended dodging uses live attack timing and takes priority over farming. Both toggles start off.'})
 E.MineTab:CreateButton({name='Shoot Open Mine Rift',callback=function() E.queue('Mine') end})
 toggle(E.MineTab,'Hold Visible Native Mine Action','MineHold',function(value) E.AutoHold=value;E.release();if value then setMode('Idle') end end)
 for _,entry in ipairs({{'Campfire','CampFire'},{'Ice Gate','IceGate'},{'Coin Press','Press'},{'Mine Exit','MineRiftHome'}}) do
@@ -1195,7 +1482,7 @@ E.MineTab:CreateText({name='Mine Controls',text='Uses the current Goblin Gold mi
 local cleaned=false
 local function cleanup()
     if cleaned then return end
-    cleaned=true;E.release();E.Aim=nil;S.Alive=false;S.Epoch+=1;aim=nil
+    cleaned=true;E.cancelTreasure();E.release();E.Aim=nil;S.Alive=false;S.Epoch+=1;aim=nil
     if activeTween then pcall(function() activeTween:Cancel() end);activeTween=nil end
     pcall(function() Run:UnbindFromRenderStep('LunyxRealAim') end)
     for _,c in ipairs(connections) do pcall(function() c:Disconnect() end) end
@@ -1234,13 +1521,13 @@ function E.bindCamera()
 end
 bind(workspace:GetPropertyChangedSignal('CurrentCamera'),E.bindCamera)
 E.bindCamera()
-bind(me:GetAttributeChangedSignal('GunId'),function()
-    aim=nil;huntGun=nil;gunChangedAt=os.clock();shotAt=0;scopeRetryAt=0
-end)
-bind(me.CharacterRemoving,function() E.release();E.Aim=nil;S.Epoch+=1;aim=nil;tripReturn=nil;if activeTween then activeTween:Cancel();activeTween=nil end end)
+bind(me:GetAttributeChangedSignal('GunId'),E.invalidateHunt)
+bind(me.CharacterAdded,E.bindHuntCharacter)
+E.bindHuntCharacter(me.Character)
+bind(me.CharacterRemoving,function() E.cancelTreasure();E.release();E.Aim=nil;S.Epoch+=1;aim=nil;tripReturn=nil;if activeTween then activeTween:Cancel();activeTween=nil end end)
 local workerCallbacks={}
 local function startWorker(callback) table.insert(workerCallbacks,callback) end
-env.LunyxHub={Revision='Pets-Sell-1177-3',Build='v.1.2.0.Beta',Library='Rayfield Gen 2',State=S,Events=E,PetTools=P,Window=window,Controls=controls,Connections=connections,Cleanup=cleanup,Stop=stop,SetMode=setMode,Refresh=refresh,PickAnimal=pickAnimal,RefreshPets=refreshInventory,PetRows=petRows,EquipBestNow=function() petsRequest='Best' end,CancelSellAll=cancelSellAll,UIRoot=uiRoot,UIFrame=mainFrame,Weapons=catalogue,SelectWeapon=function(name) S.Selected=name;gunDropdown:Set(name,true) end}
+env.LunyxHub={Revision='WeaponBinding-1177-5',Build='v.1.3.1.Beta',Library='Rayfield Gen 2',State=S,Events=E,PetTools=P,Window=window,Controls=controls,Connections=connections,Cleanup=cleanup,Stop=stop,SetMode=setMode,Refresh=refresh,PickAnimal=pickAnimal,RefreshPets=refreshInventory,PetRows=petRows,EquipBestNow=function() petsRequest='Best' end,CancelSellAll=cancelSellAll,UIRoot=uiRoot,UIFrame=mainFrame,Weapons=catalogue,SelectWeapon=function(name) S.Selected=name;gunDropdown:Set(name,true) end}
 startWorker(function()
     while S.Alive and not window.unloaded do
         local pass=S.Epoch
@@ -1251,7 +1538,7 @@ startWorker(function()
                 if enabled('AfkStation') then leaveTraining(pass) end
                 exitRequested=false
             end
-            if E.Request or E.AutoTreasure or E.AutoHold or E.busy() then E.step(pass);return end
+            if E.Request or E.AutoTreasure or E.DodgeTreasure or E.AutoHold or E.busy() then E.step(pass);return end
             if travelRequest then
                 local destination=travelRequest;travelRequest=nil;aim=nil;S.Phase='Travel';move(destination,pass);return
             end
@@ -1305,7 +1592,7 @@ startWorker(function()
             sellStatus:Set('Sell All: '..tostring(S.SellAll and S.SellAllAuthorized)..' | Inventory: '..tostring(S.SellInventory)..' | Selected: '..tostring(S.SellSelected)..'\nConfirmed sales: '..S.SoldCount)
             farmStatus:Set(S.Phase..'\n'..S.Message)
             buyStatus:Set('Selected: '..S.Selected..'\nCash: '..tostring(cash() or 'unavailable')..' | Reserve: '..tostring(S.Reserve)..'\nConfirmed purchases: '..S.Purchases)
-            stats:Set('v.1.2.0.Beta | '..(mobile and 'Touch layout' or 'Desktop layout')..'\nMax range Z: '..tostring(S.RangeEnd or 'waiting')..'\nTarget: '..tostring(S.Target or 'None')..' | estimated $'..tostring(S.TargetValue or 0)..'/s\nMoney: '..tostring(cash() or 'unavailable')..'\nRange: '..tostring(me:GetAttribute('ScopePoints'))..'\nCaught: '..tostring(me:GetAttribute('Caught'))..'\nGun ID: '..tostring(me:GetAttribute('GunId')))
+            stats:Set('v.1.3.1.Beta | '..(mobile and 'Touch layout' or 'Desktop layout')..'\nMax range Z: '..tostring(S.RangeEnd or 'waiting')..'\nTarget: '..tostring(S.Target or 'None')..' | estimated $'..tostring(S.TargetValue or 0)..'/s\nMoney: '..tostring(cash() or 'unavailable')..'\nRange: '..tostring(me:GetAttribute('ScopePoints'))..'\nCaught: '..tostring(me:GetAttribute('Caught'))..'\nGun ID: '..tostring(me:GetAttribute('GunId')))
             session:Set(string.format('Time: %ds\nRange gained: %d | Animals caught: %d\nPurchases: %d | Shop trips: %d | Errors: %d\nNet cash change: %s',math.floor(os.clock()-started),(tonumber(me:GetAttribute('ScopePoints')) or pointsAtStart)-pointsAtStart,(tonumber(me:GetAttribute('Caught')) or caughtAtStart)-caughtAtStart,S.Purchases,S.Trips,S.Errors,tostring((cash() or cashAtStart)-cashAtStart)))
         end)
         if not ok then S.LastError='UI update: '..tostring(err) end
@@ -1323,4 +1610,4 @@ if mainFrame then
 end
 S.Ready=true
 for _,callback in ipairs(workerCallbacks) do table.insert(threads,task.spawn(callback)) end
-return 'Lunyx Hub v.1.2.0.Beta / Rayfield Gen 2 / '..#catalogue..' weapons / all automation off.'
+return 'Lunyx Hub v.1.3.1.Beta / Rayfield Gen 2 / '..#catalogue..' weapons / all automation off.'
