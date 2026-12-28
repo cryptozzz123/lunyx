@@ -1,4 +1,4 @@
--- Lunyx Hub / Rayfield Gen 2 / v.1.0.0.Beta / place 134649509355224
+-- Lunyx Hub / Rayfield Gen 2 / v.1.2.0.Beta / place 134649509355224
 -- Normal UI input, native training, tween travel. No fabricated server requests.
 local Players=game:GetService('Players')
 local Run=game:GetService('RunService')
@@ -13,7 +13,10 @@ local function identity() if type(setthreadidentity)=='function' then setthreadi
 local function path(root,...)
     for _,name in ipairs({...}) do
         if not root then return nil end
-        root=root:FindFirstChild(name)
+        if root.Name=='SideMenus' and (name=='Pets' or name=='Rail') then
+            local slot=root:FindFirstChild(name=='Pets' and 'PetsSlot' or 'RailSlot')
+            root=root:FindFirstChild(name) or (slot and slot:FindFirstChild(name))
+        else root=root:FindFirstChild(name) end
     end
     return root
 end
@@ -50,7 +53,7 @@ local function uiGuard(object,names)
     return object
 end
 uiGuard(library,{'CreateWindow'})
-local rawWindow=library:CreateWindow({name='Lunyx Hub',subtitle='v.1.0.0.Beta',showName='Lunyx',sidebarLayout=true,theme='amethyst',configuration={autoSave=false,autoLoad=false}})
+local rawWindow=library:CreateWindow({name='Lunyx Hub',subtitle='v.1.2.0.Beta',showName='Lunyx',sidebarLayout=true,theme='amethyst',configuration={autoSave=false,autoLoad=false}})
 uiGuard(rawWindow,{'_bindLocale','_runGuarded','CreateTab','Notify','Hide','Show','ToggleHide','Unload','Popup'})
 local window=rawWindow
 local uiParent=(type(gethui)=='function' and gethui()) or game:GetService('CoreGui')
@@ -127,11 +130,19 @@ local function hubCovers(position)
 end
 local shared=game:GetService('ReplicatedStorage'):WaitForChild('Shared',10)
 assert(shared,'Game data did not load.')
-local requireGame: any=require
+local requireGame: any=function(module)
+    assert(module,'Required game module did not load within 10 seconds.')
+    local ok,result=pcall(require,module)
+    assert(ok,'Cannot load '..module.Name..': '..tostring(result))
+    return result
+end
 local ScopeReach=requireGame(shared:WaitForChild('ScopeReach',10))
 local PetValues=requireGame(shared:WaitForChild('Pets',10))
 local AnimalTraits=requireGame(shared:WaitForChild('AnimalTraits',10))
-local clientModules=path(me,'PlayerScripts','Client')
+local clientModules=me:WaitForChild('PlayerScripts',10)
+assert(clientModules,'PlayerScripts did not load.')
+clientModules=clientModules:WaitForChild('Client',10)
+assert(clientModules,'Client modules did not load.')
 local NativeShotCutscene=requireGame(clientModules:WaitForChild('ShotCutscene',10))
 local NativeScope=requireGame(clientModules:WaitForChild('Scope',10))
 local NativeTakeover=requireGame(clientModules:WaitForChild('Takeover',10))
@@ -141,7 +152,6 @@ local shop=window:CreateTab({name='Weapons'})
 local overview=window:CreateTab({name='Overview'})
 local petsTab=window:CreateTab({name='Pets'})
 local sellTab=window:CreateTab({name='Sell'})
-local frostTab=window:CreateTab({name='Frost Machine'})
 local travel=window:CreateTab({name='Travel'})
 local settings=window:CreateTab({name='Settings'})
 local S={Alive=true,Mode='Idle',Buy=false,BuyUnlocked=false,Selected='Talon',Reserve=0,Speed=24,Interval=1.2,EquipPurchase=true,Epoch=0,Phase='Idle',Message='Ready. Automation is off.',Errors=0,Clicks=0,Purchases=0,Trips=0,LastError=''}
@@ -149,17 +159,22 @@ local connections,controls,threads={},{},{}
 S.AutoBest=false;S.AutoEquipAfter=false;S.AutoContinue=true
 S.SellAll=false;S.SellAllAuthorized=false;S.SellInventory=false;S.SellSelected=false
 S.SellConfirmationOpen=false
-S.FrostAutoClaim=false;S.SoldCount=0;S.FrostClaims=0
-local petsStatus,sellStatus,frostStatus,inventoryDropdown
+S.SoldCount=0
+local petsStatus,sellStatus,inventoryDropdown
 local chosenPets={}
-local cardIds=setmetatable({},{__mode='k'});local nextCardId=0
+local E: any={Request=nil,AutoTreasure=false,AutoHold=false,Aim=nil,NextShot=0,Held=nil,Key=nil,Prompt=nil}
+function E.release()
+    if E.Touch then pcall(function() VIM:SendTouchEvent(91,2,E.Touch.X,E.Touch.Y) end);E.Touch=nil end
+    if E.Key then pcall(function() VIM:SendKeyEvent(false,E.Key,false,game) end);E.Key=nil end
+    if E.Prompt then pcall(function() E.Prompt:InputHoldEnd() end);E.Prompt=nil end
+    if E.Held then pcall(function() VIM:SendMouseButtonEvent(E.Held.X,E.Held.Y,0,false,game,0) end);E.Held=nil end
+end
 local knownPetCards={};local captureSnapshot={}
 local pendingNewPet=false;local pendingContinue=false;local lastCatchAt=0
 local lastContinueInput=0
-local petsRequest,frostRequest
+local petsRequest
 local lastPetSignature,lastInventoryOptions='', ''
-local lastBestSignature=nil;local petRetryAt,sellRetryAt,frostRetryAt=0,0,0
-local lastFrostSignature=nil
+local lastBestSignature=nil;local petRetryAt,sellRetryAt=0,0
 local sellDialog
 local activeTween,aim,savedPosition,tripReturn
 local exitRequested=false
@@ -173,15 +188,13 @@ local gunChangedAt=0
 local scopeRetryAt=0
 local gunDropdown
 local catalogue={}
--- Snapshot read from this live version; refreshed from actual shop rows on every trip.
-local seed={
-    {'Sidekick',0},{'Bandit Six',0},{'Thumper',2e3},{'Prairie Lever',25e3},
-    {'Talon',300e3},{'Bushwhacker',1.5e6},{'Ridgeback',20e6},{'Longhorn',300e6},
-    {'Riptide',3e9},{'Glacier',40e9},{'Stormcaller',500e9},{'Venomfang',6e12},
-    {'Hexblade',75e12},{'Overdrive',750e12},{'Magma Core',6e15},{'Sunspear',40e15},
-    {'Phoenix',300e15},{'Dragonbone',1.5e18},{'Void Reaper',6e18},{'Celestial Eclipse',20e18},{'Abductor',300e18},
-}
-for id,row in ipairs(seed) do catalogue[id]={id=id,name=row[1],cost=row[2]} end
+-- Gun IDs are sparse. Use the live shared catalogue, preserving server IDs.
+for _,row in ipairs(requireGame(shared:WaitForChild('GunShop',10)).Guns) do
+    if type(row[1])=='number' and type(row[2])=='string' then
+        table.insert(catalogue,{id=row[1],name=row[2],cost=tonumber(row[4])})
+    end
+end
+assert(#catalogue>0,'The native weapon catalogue is empty.')
 local function bind(signal,callback)
     local c=signal:Connect(callback);table.insert(connections,c);return c
 end
@@ -232,8 +245,15 @@ local function waitFor(predicate,seconds,pass)
     until os.clock()>=deadline
     return valid(pass) and predicate() or false
 end
-local function pause(seconds,pass) return waitFor(function() return false end,seconds,pass) end
+local function pause(seconds,pass)
+    waitFor(function() return false end,seconds,pass)
+    return valid(pass)
+end
 local function setMode(mode)
+    if mode~='Idle' then
+        E.release();E.Request=nil;E.Aim=nil;E.AutoTreasure=false;E.AutoHold=false
+        for _,key in ipairs({'TreasureAssist','MineHold'}) do if controls[key] then controls[key]:Set(false,true) end end
+    end
     if S.Mode==mode then return end
     S.Epoch+=1;S.Mode=mode;aim=nil
     if mode=='Animals' and NativeShotCutscene.isPlaying() then
@@ -246,14 +266,16 @@ local function setMode(mode)
     end
     note(mode=='Idle' and 'Farming stopped.' or ('Starting '..mode..'.'))
 end
+local travelRequest
 local function stop()
+    E.release();travelRequest=nil;E.Request=nil;E.AutoTreasure=false;E.AutoHold=false;E.Aim=nil
     S.Epoch+=1;S.Mode='Idle';S.Buy=false;S.BuyUnlocked=false;aim=nil
     exitRequested=true;tripReturn=nil
     S.AutoBest=false;S.AutoEquipAfter=false;S.SellAll=false;S.SellAllAuthorized=false
-    S.SellInventory=false;S.SellSelected=false;S.FrostAutoClaim=false
+    S.SellInventory=false;S.SellSelected=false
     S.SellConfirmationOpen=false
     if sellDialog then pcall(function() sellDialog:Cancel() end);sellDialog=nil end
-    pendingNewPet=false;pendingContinue=false;petsRequest=nil;frostRequest=nil
+    pendingNewPet=false;pendingContinue=false;petsRequest=nil
     if activeTween then pcall(function() activeTween:Cancel() end);activeTween=nil end
     for _,c in pairs(controls) do pcall(function() c:Set(false,true) end) end
     note('Stopped. Movement and input cancelled.')
@@ -276,26 +298,33 @@ local function clickAt(position,pass)
     if hubCovers(position) then note('Move the hub aside or hide it manually with Lunyx to allow this game button.');return false end
     local sent=false
     if mobile then
+        E.Touch=position
         local ok=pcall(function()
             VIM:SendTouchEvent(91,0,position.X,position.Y)
             task.wait(.05)
             VIM:SendTouchEvent(91,2,position.X,position.Y)
         end)
         sent=ok
-        if not ok then pcall(function() VIM:SendTouchEvent(91,2,position.X,position.Y) end) end
+        E.release()
+        if not valid(pass) then return false end
     end
     if not sent then
         VIM:SendMouseMoveEvent(position.X,position.Y,game)
         Run.RenderStepped:Wait()
-        VIM:SendMouseButtonEvent(position.X,position.Y,0,true,game,0)
-        task.wait(.05)
-        VIM:SendMouseButtonEvent(position.X,position.Y,0,false,game,0)
+        if not valid(pass) or UIS:GetFocusedTextBox() or hubCovers(position) then return false end
+        E.Held=position
+        local ok,err=pcall(function()
+            VIM:SendMouseButtonEvent(position.X,position.Y,0,true,game,0)
+            task.wait(.05)
+        end)
+        E.release()
+        if not ok then error(err) end
     end
     S.Clicks+=1
     return valid(pass)
 end
 local function click(button,pass)
-    if not visible(button) then return false end
+    if not valid(pass) or S.SellConfirmationOpen or UIS:GetFocusedTextBox() or not visible(button) or not button.Active then return false end
     -- Use the visible button's existing local handler when available. This is
     -- the same native menu action, without moving the cursor through the hub.
     if type(getconnections)=='function' then
@@ -304,7 +333,7 @@ local function click(button,pass)
             for _,connection in ipairs(getconnections(signal)) do
                 local callback=connection.Function
                 if connection.Enabled and type(callback)=='function' and debug.info(callback,'s')~='[C]' then
-                    attempted+=1;pcall(callback,nil,1);identity()
+                    local ok=pcall(callback,nil,1);identity();if ok then attempted+=1 end
                 end
             end
             if attempted>0 then S.Clicks+=1;return valid(pass) end
@@ -336,7 +365,7 @@ local function currentGun()
     if not root then return nil end
     local current=me:GetAttribute('GunId')
     local chosen
-    for _,container in ipairs({me.Character,me.Backpack}) do
+    for _,container in pairs({me.Character,me:FindFirstChildOfClass('Backpack')}) do
         for _,tool in ipairs(container:GetChildren()) do
             if tool:IsA('Tool') and type(tool:GetAttribute('GunId'))=='number' then
                 if tool:GetAttribute('GunId')==current then chosen=tool;break end
@@ -369,8 +398,13 @@ local function refresh()
             if label and card:IsA('GuiObject') then
                 local id=card.LayoutOrder
                 if id>=1 and id<=1000 then
-                    if not catalogue[id] then catalogue[id]={id=id,name=card.Name,cost=nil};changed=true end
-                    local item=catalogue[id]
+                    local item
+                    for _,entry in ipairs(catalogue) do if entry.name==card.Name then item=entry;break end end
+                    if not item then
+                        -- LayoutOrder is presentation order, not a server weapon ID.
+                        continue
+                    end
+                    if item.name~=card.Name then changed=true end
                     item.name=card.Name;item.card=card;item.raw=label.Text
                     item.cost=parseCost(label.Text) or item.cost
                     item.locked=label.Text:upper():find('LOCK',1,true)~=nil
@@ -431,7 +465,9 @@ local function continueAfterShot(pass)
     local inScene=NativeShotCutscene.isPlaying() or NativeTakeover.active()
     if inScene and os.clock()-lastCatchAt>1.2 and os.clock()-lastContinueInput>.8 then
         lastContinueInput=os.clock()
-        local vp=workspace.CurrentCamera.ViewportSize
+        local camera=workspace.CurrentCamera
+        if not camera then return false end
+        local vp=camera.ViewportSize
         for _,point in ipairs({Vector2.new(vp.X-24,vp.Y-30),Vector2.new(vp.X/2,vp.Y-30),Vector2.new(24,vp.Y-30)}) do
             if not hubCovers(point) and clickAt(point,pass) then
                 note('Clicked Continue in the native catch reveal.');return true
@@ -440,294 +476,282 @@ local function continueAfterShot(pass)
     elseif not inScene and os.clock()-lastCatchAt>2 then pendingContinue=false end
     return false
 end
-local function petRows()
-    local list=path(gui('SideMenus'),'Pets','Panel','Container','Content','List')
-    local rows={}
-    if not list then return rows end
-    for _,card in ipairs(list:GetChildren()) do
-        local equip=card:FindFirstChild('Button')
-        local sell=card:FindFirstChild('Button2')
-        if card:IsA('GuiObject') and equip and sell then
-            if not cardIds[card] then nextCardId+=1;cardIds[card]=nextCardId end
-            local label=card:FindFirstChild('Name')
-            local mutation=card:FindFirstChild('Mutation')
-            local size=card:FindFirstChild('Size')
-            local income=path(card,'Info','TextLabel')
-            local text=buttonText(equip):upper()
-            local name=label and plain(label.Text) or card.Name
-            local key=string.format('%s | %s %s | %s [%d]',name,mutation and plain(mutation.Text) or '',size and plain(size.Text) or '',income and plain(income.Text) or '',cardIds[card])
-            local fingerprint=key:gsub(' %[%d+%]$','')
-            table.insert(rows,{card=card,key=key,fingerprint=fingerprint,name=name,id=cardIds[card],equip=equip,sell=sell,inventory=text=='EQUIP',order=card.LayoutOrder})
-        end
+-- Inventory state is authoritative; virtual GUI rows are only action targets.
+local P: any={Inventory=requireGame(clientModules:WaitForChild('Inventory',10)),Blocked={},LastResult=''}
+function P.state() return P.Inventory.state end
+function P.pet(id)
+    for _,pet in ipairs(P.state().Pets or {}) do if pet.Id==id then return pet end end
+end
+function P.signature()
+    local entries={}
+    for _,pet in ipairs(P.state().Pets or {}) do
+        table.insert(entries,tostring(pet.Id)..':'..tostring(pet.Equipped==true)..':'..tostring(pet.Cash)..':'..tostring(pet.Favorite)..':'..tostring(pet.Kept))
     end
-    table.sort(rows,function(a,b) if a.order==b.order then return a.id<b.id end;return a.order<b.order end)
-    return rows
+    table.sort(entries);return table.concat(entries,'|')
 end
-local function petSet()
-    local set={};for _,row in ipairs(petRows()) do set[row.fingerprint]=(set[row.fingerprint] or 0)+1 end;return set
+function P.bestEquipped()
+    local pets=table.clone(P.state().Pets or {})
+    table.sort(pets,PetValues.byRank)
+    local maximum=tonumber(P.state().MaxEquipped) or 0
+    if #pets>0 and maximum<=0 then return false end
+    for i,pet in ipairs(pets) do if (pet.Equipped==true)~=(i<=maximum) then return false end end
+    return true
 end
-local function refreshInventory()
-    local rows=petRows();local names,signature={},{}
-    for _,row in ipairs(rows) do
-        table.insert(signature,row.key..':'..tostring(row.inventory))
-        if row.inventory then table.insert(names,row.key) end
-    end
-    local joined=table.concat(names,'\n')
-    if inventoryDropdown and joined~=lastInventoryOptions then
-        local values,keep={},{ }
-        for _,name in ipairs(names) do if chosenPets[name] then table.insert(values,name);keep[name]=true end end
-        chosenPets=keep;inventoryDropdown:Refresh(names,values);lastInventoryOptions=joined
-    end
-    lastPetSignature=table.concat(signature,'\n')
-    knownPetCards=petSet()
-    return rows,names
-end
-local function petsOpen()
-    return visible(path(gui('SideMenus'),'Pets','Panel','Container'))
-end
-local function openPets(pass)
-    if petsOpen() then return true end
-    local button=path(gui('SideMenus'),'Rail','Animals','Button')
-    if not click(button,pass) then return false end
-    return waitFor(petsOpen,2,pass)
-end
-local function closePets(pass)
-    local close=path(gui('SideMenus'),'Pets','Close')
-    if visible(close) then click(close,pass);pause(.12,pass) end
-end
-local function equipPets(pass)
-    if os.clock()<petRetryAt then return end
-    petRetryAt=os.clock()+2
-    if not openPets(pass) then note('Move the hub aside to allow the native Pets button.');return end
-    S.Phase='Pets';refreshInventory()
-    if S.AutoBest or petsRequest=='Best' then
-        local action=path(gui('SideMenus'),'Pets','Panel','Container','Content','Action')
-        if not visible(action) then
-            lastBestSignature=lastPetSignature;petsRequest=nil
-            note('Native best pets are already equipped.')
-        elseif click(action,pass) then
-            pause(.25,pass);refreshInventory();lastBestSignature=lastPetSignature
-            note('Native Equip Best applied.');pendingNewPet=false;petsRequest=nil
-        end
-    elseif S.AutoEquipAfter and pendingNewPet then
-        local newRow
-        local current=petSet()
-        for _,row in ipairs(petRows()) do
-            if row.inventory and (current[row.fingerprint] or 0)>(captureSnapshot[row.fingerprint] or 0) then
-                if not newRow or row.id>newRow.id then newRow=row end
-            end
-        end
-        if newRow then
-            local equippedBefore=me:GetAttribute('EquippedPets')
-            if click(newRow.equip,pass) then
-                local changed=waitFor(function() return me:GetAttribute('EquippedPets')~=equippedBefore end,.7,pass)
-                if not changed and valid(pass) then
-                    local weakest,weakValue
-                    for _,row in ipairs(petRows()) do
-                        if buttonText(row.equip):upper():gsub('%-','')=='UNEQUIP' then
-                            local info=path(row.card,'Info','TextLabel')
-                            local value=info and parseCost(info.Text) or math.huge
-                            if not weakest or value<weakValue then weakest=row;weakValue=value end
-                        end
-                    end
-                    if weakest and click(weakest.equip,pass) then
-                        waitFor(function() return me:GetAttribute('EquippedPets')~=equippedBefore end,1,pass)
-                        local beforeNew=me:GetAttribute('EquippedPets')
-                        for _,row in ipairs(petRows()) do
-                            if row.inventory and row.fingerprint==newRow.fingerprint then
-                                if click(row.equip,pass) then changed=waitFor(function() return me:GetAttribute('EquippedPets')~=beforeNew end,1,pass) end
-                                break
-                            end
+function P.rowId(card)
+    if type(getconnections)~='function' or type(debug.getupvalues)~='function' then return nil end
+    for _,name in ipairs({'Button','Button2'}) do
+        local button=card:FindFirstChild(name)
+        if button and button:IsA('GuiButton') then
+            for _,connection in ipairs(getconnections(button.Activated)) do
+                local fn=connection.Function
+                if type(fn)=='function' then
+                    local ok,values=pcall(debug.getupvalues,fn)
+                    if ok then
+                        for _,value in pairs(values) do
+                            if type(value)=='table' and type(value.id)=='number' and type(value.parts)=='table' and value.parts.row==card then return value.id end
                         end
                     end
                 end
-                pendingNewPet=false
-                note(changed and ('Equipped the newly caught pet: '..newRow.name) or 'Native game did not confirm pet equip; inventory was retained.')
             end
-        elseif os.clock()-lastCatchAt>12 then
-            pendingNewPet=false;note('No new inventory pet found; it may already be equipped or native inventory is full.')
         end
     end
-    closePets(pass)
+end
+function P.card(list,id,pass)
+    if not list or not valid(pass) then return nil end
+    local function find()
+        for _,card in ipairs(list:GetChildren()) do
+            if card:IsA('GuiObject') and P.rowId(card)==id then return card end
+        end
+    end
+    local card=find()
+    if card then
+        local delta=card.AbsolutePosition.Y-list.AbsolutePosition.Y-list.AbsoluteWindowSize.Y/2
+        list.CanvasPosition=Vector2.new(list.CanvasPosition.X,math.clamp(list.CanvasPosition.Y+delta,0,math.max(0,list.AbsoluteCanvasSize.Y-list.AbsoluteWindowSize.Y)))
+        pause(.1,pass);return find()
+    end
+    local bottom=math.max(0,list.AbsoluteCanvasSize.Y-list.AbsoluteWindowSize.Y)
+    local stride=math.max(80,list.AbsoluteWindowSize.Y*.75)
+    local steps=math.min(200,math.ceil(bottom/stride)+1)
+    for index=0,steps do
+        if not valid(pass) then return nil end
+        list.CanvasPosition=Vector2.new(list.CanvasPosition.X,math.min(index*stride,bottom))
+        if not pause(.08,pass) then return nil end
+        card=find();if card then return card end
+    end
+    note('Native row for pet ID '..id..' is unavailable.');return nil
+end
+local function petRows()
+    local rows={}
+    for _,pet in ipairs(P.state().Pets or {}) do
+        local key=string.format('%s | %s | $%s/s [ID %d]',pet.Animal or 'Animal',pet.Mutation or 'Normal',tostring(pet.Cash or 0),pet.Id)
+        table.insert(rows,{key=key,fingerprint=tostring(pet.Id),name=pet.Animal,id=pet.Id,inventory=pet.Equipped~=true,order=pet.Id,pet=pet})
+    end
+    table.sort(rows,function(a,b) return a.id<b.id end)
+    return rows
+end
+local function petSet()
+    local set={};for _,row in ipairs(petRows()) do set[row.fingerprint]=1 end;return set
+end
+local function refreshInventory()
+    local rows=petRows();local names={}
+    for _,row in ipairs(rows) do if row.inventory then table.insert(names,row.key) end end
+    local joined=table.concat(names,'\n')
+    if inventoryDropdown and joined~=lastInventoryOptions then
+        local values,keep={},{}
+        for _,row in ipairs(rows) do if row.inventory and chosenPets[row.id] then table.insert(values,row.key);keep[row.id]=true end end
+        chosenPets=keep;inventoryDropdown:Refresh(names,values);lastInventoryOptions=joined
+    end
+    lastPetSignature=P.signature();knownPetCards=petSet()
+    return rows,names
+end
+function P.select(ids)
+    chosenPets={};local selected={}
+    for _,id in ipairs(ids) do
+        local pet=P.pet(id)
+        if pet and not pet.Equipped then chosenPets[id]=true end
+    end
+    local rows,names=refreshInventory()
+    for _,row in ipairs(rows) do if chosenPets[row.id] then table.insert(selected,row.key) end end
+    if inventoryDropdown then inventoryDropdown:Refresh(names,selected) end
+end
+function P.afterCatch(snapshot)
+    if snapshot then
+        captureSnapshot=table.clone(snapshot)
+    elseif next(captureSnapshot)==nil then
+        captureSnapshot=table.clone(knownPetCards)
+    end
+    pendingNewPet=true;pendingContinue=true;lastCatchAt=os.clock()
+end
+local function petsOpen() return visible(path(gui('SideMenus'),'Pets','Panel','Container')) end
+local function openPets(pass)
+    if petsOpen() then return true end
+    for _,name in ipairs({'SellAnimals','GunShop'}) do
+        if enabled(name) then
+            local close=path(gui(name),'Body','Container','Header','Close')
+            if not click(close,pass) or not waitFor(function() return not enabled(name) end,2,pass) then return false end
+        end
+    end
+    local button=path(gui('SideMenus'),'Rail','Animals','Button')
+    if not click(button,pass) then note('The native Animals menu button is unavailable.');return false end
+    return waitFor(petsOpen,3,pass) and pause(.2,pass)
+end
+local function closePets(pass)
+    local close=path(gui('SideMenus'),'Pets','Close')
+    if visible(close) and click(close,pass) then return waitFor(function() return not petsOpen() end,2,pass) end
+    return not petsOpen()
+end
+function P.equip(id,equipped,pass)
+    local pet=P.pet(id)
+    if not pet then return false end
+    if (pet.Equipped==true)==equipped then return true end
+    if not openPets(pass) then return false end
+    local card=P.card(path(gui('SideMenus'),'Pets','Panel','Container','Content','List'),id,pass)
+    local button=card and card:FindFirstChild('Button')
+    if not button or not click(button,pass) then return false end
+    return waitFor(function() local current=P.pet(id);return current and (current.Equipped==true)==equipped end,3,pass)
+end
+local function equipPets(pass)
+    if os.clock()<petRetryAt then return end
+    petRetryAt=os.clock()+3;S.Phase='Pets'
+    if not openPets(pass) then return end
+    refreshInventory()
+    if S.AutoBest or petsRequest=='Best' then
+        if P.bestEquipped() then
+            note('The native inventory confirms your best pets are equipped.')
+            lastBestSignature=P.signature();petsRequest=nil;pendingNewPet=false;captureSnapshot={}
+        else
+            local action=path(gui('SideMenus'),'Pets','Panel','Container','Content','Action')
+            if click(action,pass) then
+                if waitFor(P.bestEquipped,4,pass) then
+                    lastBestSignature=P.signature();petsRequest=nil;pendingNewPet=false;captureSnapshot={}
+                    note('Equip Best confirmed by native pet IDs.')
+                else note('Equip Best was sent but the inventory has not confirmed it; retrying.');petRetryAt=os.clock()+5 end
+            else note('The native Equip Best action is unavailable; retrying.') end
+        end
+    elseif S.AutoEquipAfter and pendingNewPet then
+        local newest
+        for _,row in ipairs(petRows()) do
+            if row.inventory and not captureSnapshot[row.fingerprint] and (not newest or row.id>newest.id) then newest=row end
+        end
+        if newest then
+            local equippedCount=0;local weakest
+            for _,row in ipairs(petRows()) do
+                if not row.inventory then
+                    equippedCount+=1
+                    if not weakest or PetValues.byRank(weakest.pet,row.pet) then weakest=row end
+                end
+            end
+            if equippedCount>=(tonumber(P.state().MaxEquipped) or 0) and weakest then
+                if not P.equip(weakest.id,false,pass) then note('Could not free a pet slot.');closePets(pass);return end
+            end
+            if P.equip(newest.id,true,pass) then
+                pendingNewPet=false;captureSnapshot={};note('New pet equipped: '..newest.name..' [ID '..newest.id..'].')
+            else
+                if weakest then P.equip(weakest.id,true,pass) end
+                note('New pet equip was not confirmed; retrying.')
+            end
+        elseif os.clock()-lastCatchAt>15 then pendingNewPet=false;captureSnapshot={};note('No new unequipped pet remains.') end
+    end
+    closePets(pass);refreshInventory()
 end
 local emptySellAllToken
--- Captured at the user's SELL stall; re-enter when its native window was closed.
-local SELL_SHOP_CFRAME=CFrame.new(89.661003,3.998029,8.40625)*CFrame.Angles(0,math.rad(179.5178),0)
-local function bulkSellEnabled()
-    return S.SellInventory or (S.SellAll and S.SellAllAuthorized)
-end
-local function sellAllInventoryToken()
-    local keys={}
-    for _,row in ipairs(petRows()) do if row.inventory then table.insert(keys,row.key) end end
-    table.sort(keys)
-    return tostring(me:GetAttribute('Caught') or 0)..'|'..table.concat(keys,'|')
-end
+local function bulkSellEnabled() return S.SellInventory or (S.SellAll and S.SellAllAuthorized) end
+function P.bulkEligible(pet) return pet.Equipped~=true and pet.Favorite~=true and pet.Kept~=true end
+local function sellAllInventoryToken() return P.signature() end
 local function sellCandidate()
-    if not (S.SellAll and S.SellAllAuthorized) and not S.SellInventory and not S.SellSelected then return nil end
-    local allReady=bulkSellEnabled() and sellAllInventoryToken()~=emptySellAllToken
     for _,row in ipairs(petRows()) do
-        if row.inventory and (allReady or (S.SellSelected and chosenPets[row.key])) then return row end
+        if not P.Blocked[row.id] then
+            if S.SellAll and S.SellAllAuthorized and row.pet.Favorite~=true and row.pet.Kept~=true then return row end
+            if S.SellInventory and P.bulkEligible(row.pet) then return row end
+            if S.SellSelected and row.inventory and chosenPets[row.id] then return row end
+        end
     end
-    return nil
-end
-local function parseSellAllCount(text)
-    local clean=tostring(text or ''):gsub('<[^>]+>','')
-    return tonumber(clean:match('%((%d+)%)'))
 end
 local function sellShopCount()
-    local button=path(gui('SellAnimals'),'Body','Container','Content','Value','SellAll')
-    if button then
-        for _,label in ipairs(button:QueryDescendants('TextLabel')) do
-            local count=parseSellAllCount(label.Text)
-            if count~=nil then return count end
-        end
-    end
-    local list=path(gui('SellAnimals'),'Body','Container','Content','List')
-    if not list then return nil end
-    local count=0
-    for _,card in ipairs(list:GetChildren()) do
-        if card:IsA('GuiObject') and card:FindFirstChild('Button2') then count+=1 end
-    end
+    local count=0;for _,pet in ipairs(P.state().Pets or {}) do if P.bulkEligible(pet) then count+=1 end end
     return count
 end
-local function sellAllAtShop(pass)
-    if not valid(pass) or not bulkSellEnabled() then return end
-    local root=char();if not root then return end
-    local returnTo=root.CFrame
-    local travelled=false
-    aim=nil;S.Phase='Sell shop'
-    local ok,err=xpcall(function()
-        if petsOpen() then closePets(pass) end
+function P.openShop(pass)
+    if petsOpen() and not closePets(pass) then return false end
+    local pad=path(workspace,'Spawn','SellShop','SellPad')
+    local root,humanoid=char()
+    if not pad or not pad:IsA('BasePart') or not root then note('The native SELL pad is unavailable.');return false end
+    local height=pad.Size.Y/2+humanoid.HipHeight+root.Size.Y/2+.1
+    local target=pad.CFrame+Vector3.new(0,height,0)
+    -- The live pad is centred near (79.8, 0.918, 8.192).
+    if (root.Position-target.Position).Magnitude>3 or not enabled('SellAnimals') then
         local leave=path(gui('AfkStation'),'Bottom','Leave')
         if visible(leave) then
-            if not click(leave,pass) then return end
-            if not waitFor(function() return not enabled('AfkStation') end,2,pass) then return end
+            if not click(leave,pass) or not waitFor(function() return not enabled('AfkStation') end,2,pass) then return false end
         end
-        if not enabled('SellAnimals') then
-            local pad=path(workspace,'Spawn','SellShop','SellPad')
-            if not pad or not pad:IsA('BasePart') then note('The Sell Animals shop pad is unavailable.');return end
-            travelled=true;note('Tweening to the Sell Animals shop.')
-            if not move(SELL_SHOP_CFRAME,pass) then return end
-            if not waitFor(function() return enabled('SellAnimals') end,.6,pass) then
-                -- Native zones only reopen after leaving and entering again.
-                local outside=CFrame.new(pad.Position.X+pad.Size.Z/2+7,SELL_SHOP_CFRAME.Position.Y,pad.Position.Z)
-                if not move(outside,pass) then return end
-                pause(.35,pass)
-                if not move(SELL_SHOP_CFRAME,pass) then return end
-            end
-            if not waitFor(function() return enabled('SellAnimals') end,3,pass) then
-                note('Sell Animals did not open. Stand on its SELL pad.');return
-            end
+        S.Phase='Travel to SELL pad';note('Travelling to the native SELL pad.')
+        if not move(target,pass) then return false end
+        if not waitFor(function() return enabled('SellAnimals') end,1,pass) then
+            local outside=pad.CFrame*CFrame.new(pad.Size.X/2+7,height,0)
+            if not move(outside,pass) or not pause(.25,pass) or not move(target,pass) then return false end
         end
-        pause(.2,pass)
-        local before=sellShopCount()
-        if before==nil then note('Waiting for the Sell Animals backpack count.');return end
-        if before==0 then emptySellAllToken=sellAllInventoryToken();note('Backpack is empty. SELL ALL is waiting for inventory pets.');return end
-        if not valid(pass) or not bulkSellEnabled() then return end
-        local button=path(gui('SellAnimals'),'Body','Container','Content','Value','SellAll')
-        note('Selling '..before..' backpack pets through the shop SELL ALL button.')
-        if not click(button,pass) then note('Move the hub away from the shop SELL ALL button.');return end
-        pause(.1,pass)
-        if valid(pass) and bulkSellEnabled() and (sellShopCount() or 0)>0 then
-            if not click(button,pass) then note('The shop needs its second SELL ALL click.');return end
-        end
-        local confirmed=waitFor(function()
-            local after=sellShopCount()
-            return after~=nil and after<before
-        end,3,pass)
-        local after=sellShopCount()
-        if confirmed and after~=nil then
-            S.SoldCount+=before-after
-            if after==0 then emptySellAllToken=sellAllInventoryToken() end
-            note('Sell shop confirmed '..(before-after)..' backpack pets sold.')
-        else note('The sell shop has not confirmed a sale; waiting before retrying.') end
-    end,debug.traceback)
-    if travelled and valid(pass) then
-        local close=path(gui('SellAnimals'),'Body','Container','Header','Close')
-        if visible(close) then click(close,pass) end
-        move(returnTo,pass)
     end
-    if not ok then S.Errors+=1;S.LastError=tostring(err);note(S.LastError:sub(1,180)) end
+    if not waitFor(function() return enabled('SellAnimals') end,3,pass) then note('The SELL pad did not open its native shop.');return false end
+    return pause(.25,pass)
+end
+function P.prepareAll(pass)
+    if not (S.SellAll and S.SellAllAuthorized) then return true end
+    for _,row in ipairs(petRows()) do
+        if not row.inventory and row.pet.Favorite~=true and row.pet.Kept~=true then
+            if not valid(pass) or not (S.SellAll and S.SellAllAuthorized) then return false end
+            if not P.equip(row.id,false,pass) then note('Could not move pet ID '..row.id..' into the backpack.');return false end
+        end
+    end
+    return closePets(pass)
+end
+local function sellAllAtShop(pass)
+    if not valid(pass) or not bulkSellEnabled() or not P.prepareAll(pass) or not P.openShop(pass) then return end
+    S.Phase='Selling at SELL pad'
+    local before={};for _,pet in ipairs(P.state().Pets or {}) do if P.bulkEligible(pet) then before[pet.Id]=true end end
+    if next(before)==nil then emptySellAllToken=P.signature();note('No pets eligible for native Sell All.');return end
+    local button=path(gui('SellAnimals'),'Body','Container','Content','Value','SellAll')
+    if not click(button,pass) or not pause(.2,pass) then return end
+    -- Only confirm if the native button actually entered its SURE? state.
+    if buttonText(button):upper():find('SURE',1,true) and valid(pass) and bulkSellEnabled() then
+        if not click(button,pass) then return end
+    end
+    local function removed()
+        for id in pairs(before) do if not P.pet(id) then return true end end
+        return false
+    end
+    if waitFor(removed,4,pass) then
+        local count=0;for id in pairs(before) do if not P.pet(id) then count+=1 end end
+        S.SoldCount+=count;note('Native inventory confirmed '..count..' sales at the SELL pad.')
+    else note('Sale not confirmed; no success was counted.');sellRetryAt=os.clock()+5 end
+    if sellShopCount()==0 then emptySellAllToken=P.signature() end
     refreshInventory()
 end
 local function sellPets(pass)
     if os.clock()<sellRetryAt then return end
-    sellRetryAt=os.clock()+1
+    sellRetryAt=os.clock()+2
     if bulkSellEnabled() then sellAllAtShop(pass);return end
-    if not openPets(pass) then note('Move the hub aside to allow native pet selling.');return end
-    S.Phase='Selling'
-    local row=sellCandidate()
-    if not row then closePets(pass);return end
-    local beforeCount=#petRows()
-    local scroll=row.card:FindFirstAncestorOfClass('ScrollingFrame')
-    if scroll then
-        local delta=row.sell.AbsolutePosition.Y-scroll.AbsolutePosition.Y-scroll.AbsoluteWindowSize.Y/2
-        scroll.CanvasPosition=Vector2.new(scroll.CanvasPosition.X,math.clamp(scroll.CanvasPosition.Y+delta,0,math.max(0,scroll.AbsoluteCanvasSize.Y-scroll.AbsoluteWindowSize.Y)))
-        pause(.12,pass)
+    local row=sellCandidate();if not row then return end
+    if not P.openShop(pass) then return end
+    if not S.SellSelected or not chosenPets[row.id] then return end
+    local current=P.pet(row.id)
+    if not current or current.Equipped then return end
+    if current.Kept or current.Limited or (current.Hat and current.Hat~='') then
+        P.Blocked[row.id]=true;note('Pet ID '..row.id..' requires its additional native confirmation.');return
     end
-    if not click(row.sell,pass) then closePets(pass);return end
-    local yes=path(row.card,'SellQuestion','YES')
-    if waitFor(function() return visible(yes) end,1,pass) and valid(pass) then
-        local stillAllowed=(S.SellAll and S.SellAllAuthorized) or (row.inventory and (S.SellInventory or (S.SellSelected and chosenPets[row.key])))
-        if stillAllowed and click(yes,pass) then
-            if waitFor(function() return #petRows()<beforeCount end,2,pass) then
-                S.SoldCount+=1;chosenPets[row.key]=nil;note('Sold '..row.name..'.')
-            else note('Sale unconfirmed. A limited pet may require native confirmation.');sellRetryAt=os.clock()+5 end
-        end
-    else note('The native sell confirmation did not open.');sellRetryAt=os.clock()+5 end
-    closePets(pass);refreshInventory()
+    local card=P.card(path(gui('SellAnimals'),'Body','Container','Content','List'),row.id,pass)
+    local button=card and card:FindFirstChild('Button2')
+    if not button or not click(button,pass) then return end
+    local yes=path(card,'SellQuestion','YES')
+    if not waitFor(function() return visible(yes) end,2,pass) then note('The native sale confirmation did not open.');return end
+    if not valid(pass) or not S.SellSelected or not chosenPets[row.id] then return end
+    current=P.pet(row.id)
+    if not current or current.Equipped then return end
+    if click(yes,pass) and waitFor(function() return P.pet(row.id)==nil end,4,pass) then
+        S.SoldCount+=1;chosenPets[row.id]=nil;note('Confirmed sale of '..row.name..' [ID '..row.id..'] at the SELL pad.')
+    else note('Selected sale was not confirmed; no success was counted.');sellRetryAt=os.clock()+5 end
+    refreshInventory()
 end
-local function openFrost(pass)
-    if enabled('FrostMachine') then return true end
-    local root=char()
-    local part=path(workspace,'FrostWeatherMachine','Prompt')
-    local prompt=part and part:FindFirstChildOfClass('ProximityPrompt')
-    if not root or not part or not prompt then note('Frost machine is not available in this server.');return false end
-    if (root.Position-part.Position).Magnitude>math.max(3,prompt.MaxActivationDistance-2) then
-        if not move(CFrame.new(part.Position+Vector3.new(0,0,-6)),pass) then return false end
-    end
-    if not valid(pass) then return false end
-    VIM:SendKeyEvent(true,prompt.KeyboardKeyCode,false,game)
-    pause(prompt.HoldDuration+.15,pass)
-    VIM:SendKeyEvent(false,prompt.KeyboardKeyCode,false,game)
-    if waitFor(function() return enabled('FrostMachine') end,1,pass) then return true end
-    prompt:InputHoldBegin();pause(prompt.HoldDuration+.1,pass);prompt:InputHoldEnd()
-    local opened=waitFor(function() return enabled('FrostMachine') end,2,pass)
-    if not opened then note('At the Frost Machine. Focus Roblox and press E, or tap its native prompt on mobile, to open it.') end
-    return opened
-end
-local function frostAction(pass)
-    if os.clock()<frostRetryAt then return end
-    frostRetryAt=os.clock()+3
-    local action=frostRequest or 'Claim'
-    frostRequest=nil;S.Phase='Frost Machine'
-    local root=char();local returnTo=root and root.CFrame
-    local leave=path(gui('AfkStation'),'Bottom','Leave')
-    if visible(leave) then click(leave,pass);waitFor(function() return not enabled('AfkStation') end,2,pass) end
-    if not openFrost(pass) then return end
-    if action=='Odds' then
-        local button=findButton(gui('FrostMachine'),'ODDS')
-        if button then click(button,pass) end
-    elseif action=='Rewards' or action=='Claim' then
-        local button=path(gui('FrostMachine'),'Body','Container','Header','StudButton')
-        if button then click(button,pass) end
-        if action=='Claim' and waitFor(function() return enabled('FrostRewards') end,2,pass) then
-            for _=1,24 do
-                if not valid(pass) then break end
-                local claim=findButton(gui('FrostRewards'),'CLAIM')
-                if not claim then break end
-                if not click(claim,pass) then break end
-                S.FrostClaims+=1;pause(.2,pass)
-            end
-            local close=path(gui('FrostRewards'),'Body','Container','Header','Close')
-            if visible(close) then click(close,pass) end
-            close=path(gui('FrostMachine'),'Body','Container','Header','Close')
-            if visible(close) then click(close,pass) end
-            if returnTo and valid(pass) then move(returnTo,pass) end
-            lastFrostSignature=tostring(me:GetAttribute('FrostTries'))..':'..tostring(me:GetAttribute('FrostClaimed'))
-        end
-    end
-end
+
 local function finishCatch(pass)
     continueAfterShot(pass)
     if NativeShotCutscene.isPlaying() or enabled('CatchPopup') or enabled('HatchSummary') then
@@ -932,6 +956,14 @@ local function animals(pass)
     end
 end
 Run:BindToRenderStep('LunyxRealAim',Enum.RenderPriority.Camera.Value+10,function()
+    local eventTarget=E.Aim
+    if S.Alive and eventTarget and eventTarget.Parent and not NativeShotCutscene.isPlaying() then
+        local camera=workspace.CurrentCamera
+        if camera and (eventTarget.Position-camera.CFrame.Position).Magnitude>.1 then
+            camera.CFrame=CFrame.lookAt(camera.CFrame.Position,eventTarget.Position)
+        end
+        return
+    end
     if not S.Alive or S.Mode~='Animals' or S.Phase~='Animals' or not aim or not aim.Parent then return end
     if NativeShotCutscene.isPlaying() then return end
     if me:GetAttribute('OnScopeLine')~=true or enabled('CatchPopup') then return end
@@ -942,7 +974,7 @@ local function toggle(tab,name,key,callback)
     local c=handle(tab:CreateToggle({name=name,value=false,forgetState=true,callback=callback}))
     controls[key]=c;return c
 end
-farm:CreateText({name='Farming',text='v.1.0.0.Beta | Rayfield Gen 2. Animal mode tweens to the scope line, ranks forward in-range animals by native estimated pet income, and checks the actual MAX RANGE before each shot. Toggles keep this window open.'})
+farm:CreateText({name='Farming',text='v.1.2.0.Beta | Rayfield Gen 2. Animal mode tweens to the scope line, ranks forward in-range animals by native estimated pet income, and checks the actual MAX RANGE before each shot. Toggles keep this window open.'})
 toggle(farm,'Auto Shoot For Animals','Animals',function(v) setMode(v and 'Animals' or (S.Mode=='Animals' and 'Idle' or S.Mode)) end)
 toggle(farm,'Auto Train Dummy','Training',function(v) setMode(v and 'Training' or (S.Mode=='Training' and 'Idle' or S.Mode)) end)
 farm:CreateSlider({name='Shot Interval',range={.7,3},increment=.1,value=1.2,forgetState=true,callback=function(v) S.Interval=v end})
@@ -961,46 +993,209 @@ shop:CreateText({name='Buying Rules',text='Buys unowned cash weapons within your
 shop:CreateButton({name='Refresh Live Weapon Rows',callback=refresh})
 travel:CreateSlider({name='Tween Speed',range={8,40},increment=1,value=24,forgetState=true,callback=function(v) S.Speed=v end})
 travel:CreateButton({name='Save Current Position',callback=function() local root=char();if root then savedPosition=root.CFrame;note('Position saved.') end end})
-local travelRequest
 travel:CreateButton({name='Tween To Saved Position',callback=function() if savedPosition then setMode('Idle');travelRequest=savedPosition end end})
 travel:CreateText({name='Travel',text='The gun-shop pad and personal training zone are detected automatically. One worker owns travel, so shop, farm and saved-position tweens cannot overlap. Stop cancels immediately.'})
-petsStatus=handle(petsTab:CreateText({name='Pets',text='Uses the game\'s own pet menu. Selling takes priority over equipping.'}))
+petsStatus=handle(petsTab:CreateText({name='Pets',text='Tracks native inventory IDs and confirms equips from server inventory. Selling takes priority.'}))
 toggle(petsTab,'Auto Equip Best Pet','AutoBest',function(v) S.AutoBest=v;lastBestSignature=nil end)
 toggle(petsTab,'Auto Equip Pet After Shooting','AutoEquipAfter',function(v) S.AutoEquipAfter=v end)
 petsTab:CreateButton({name='Equip Best Now',callback=function() petsRequest='Best' end})
 petsTab:CreateButton({name='Refresh Pet Inventory',callback=refreshInventory})
-petsTab:CreateText({name='After Shooting',text='The new pet is equipped after Continue. If the farm is full, its lowest-income equipped pet is moved to inventory first. No pet is deleted. If Equip Best is also enabled, Best takes priority.'})
+petsTab:CreateText({name='After Shooting',text='After Continue, equips the newly caught pet by its server ID. If the plot is full, picks up the weakest equipped pet first. Equip Best takes priority when enabled.'})
 farm:CreateToggle({name='Auto Continue After Catch',value=true,callback=function(v) S.AutoContinue=v end})
-sellStatus=handle(sellTab:CreateText({name='Selling Status',text='All selling starts OFF. Sold pets cannot be restored by this hub.'}))
+sellStatus=handle(sellTab:CreateText({name='Selling Status',text='All selling starts OFF. All Eligible picks up eligible plot pets, then sells at the native SELL pad. Inventory sells only backpack pets. Favorites and native protected pets are excluded from bulk selling.'}))
 local function cancelSellAll()
     S.SellConfirmationOpen=false;S.SellAll=false;S.SellAllAuthorized=false
     if controls.SellAll then controls.SellAll:Set(false,true) end
 end
 local function requestSellAll(value)
-    S.SellConfirmationOpen=false;S.SellAll=value;S.SellAllAuthorized=value
+    S.SellConfirmationOpen=false;S.SellAll=value;S.SellAllAuthorized=value;P.Blocked={}
     emptySellAllToken=nil;sellRetryAt=0
 end
-toggle(sellTab,'Auto Sell All Pets','SellAll',requestSellAll)
-toggle(sellTab,'Auto Sell Inventory Pets','SellInventory',function(v) S.SellInventory=v;emptySellAllToken=nil;sellRetryAt=0 end)
+toggle(sellTab,'Auto Sell All Eligible Pets','SellAll',requestSellAll)
+toggle(sellTab,'Auto Sell Inventory Pets','SellInventory',function(v) S.SellInventory=v;P.Blocked={};emptySellAllToken=nil;sellRetryAt=0 end)
 inventoryDropdown=sellTab:CreateMultiDropdown({name='Sell - Inventory Selection',options={},callback=function(values)
-    chosenPets={};for name,on in pairs(values) do if on then chosenPets[name]=true end end
+    local ids={}
+    for name,on in pairs(values) do
+        local id=tonumber(tostring(name):match('%[ID (%d+)%]$'))
+        if on and id then table.insert(ids,id) end
+    end
+    P.select(ids)
 end})
-toggle(sellTab,'Sell Selected Inventory Pets','SellSelected',function(v) S.SellSelected=v end)
+toggle(sellTab,'Sell Selected Inventory Pets','SellSelected',function(v) S.SellSelected=v;P.Blocked={};sellRetryAt=0 end)
 sellTab:CreateButton({name='Refresh Inventory Dropdown',callback=refreshInventory})
-sellTab:CreateText({name='Selection Safety',text='Inventory means unequipped pets in the native Pets menu. Selected selling applies only to the exact displayed inventory cards. New cards are not selected automatically. Limited pets can require additional native confirmation.'})
-frostStatus=handle(frostTab:CreateText({name='Frost Machine',text='Reading native event counters...'}))
-frostTab:CreateButton({name='Tween To / Open Frost Machine',callback=function() setMode('Idle');frostRequest='Open' end})
-frostTab:CreateButton({name='Open Frost Odds',callback=function() setMode('Idle');frostRequest='Odds' end})
-frostTab:CreateButton({name='Open Frost Rewards',callback=function() setMode('Idle');frostRequest='Rewards' end})
-frostTab:CreateButton({name='Claim Available Frost Rewards',callback=function() frostRequest='Claim' end})
-toggle(frostTab,'Auto Claim Available Frost Rewards','FrostAutoClaim',function(v) S.FrostAutoClaim=v;frostRetryAt=0;lastFrostSignature=nil end)
-frostTab:CreateText({name='Event Controls',text='Opens the real machine through its nearby prompt. Claim actions click available CLAIM buttons. Rolls, shard bundles, and currency purchases remain in the native event UI for manual use.'})
+sellTab:CreateText({name='Selection Safety',text='Selection uses permanent server pet IDs, including pets outside the visible scroll area. All sales take place at the native SELL pad. Limited or protected pets retain their additional native confirmation.'})
 settings:CreateText({name='Menu Controls',text='Right Shift or the Lunyx touch button toggles the menu. STOP works on touch screens. Only you control window visibility.'})
 settings:CreateKeybind({name='Emergency Stop',value=Enum.KeyCode.F8,forgetState=true,callback=stop})
+-- Verified against place version 1177. All event actions use native input.
+E.Storage=game:GetService('ReplicatedStorage')
+E.TreasureTab=window:CreateTab({name='Treasure Chest'})
+E.MineTab=window:CreateTab({name='Gold Mine'})
+E.TreasureStatus=handle(E.TreasureTab:CreateText({name='Live Treasure Chest',text='Reading event state...'}))
+E.MineStatus=handle(E.MineTab:CreateText({name='Live Goblin Mine',text='Reading event state...'}))
+function E.remote()
+    return path(E.Storage,'Remotes','TreasureChestRun')
+end
+function E.busy()
+    local step=me:GetAttribute('GMStep')
+    return (type(step)=='string' and step~='None') or enabled('TreasureChestMelee') or enabled('TreasureBattle') or NativeTakeover.inCutscene()
+end
+function E.position(object)
+    if not object then return nil end
+    if object:IsA('BasePart') then return object.CFrame end
+    if object:IsA('Attachment') then return object.WorldCFrame end
+    if object:IsA('Model') then return object:GetPivot() end
+    return nil
+end
+function E.queue(action)
+    E.release();E.Aim=nil
+    S.Epoch+=1
+    if activeTween then activeTween:Cancel();activeTween=nil end
+    setMode('Idle');E.Request=action
+end
+function E.scope(pass)
+    if not currentGun() then note('Equip a hunting gun before entering this event.');return false end
+    if NativeScope.isActive() then return true end
+    local line=path(workspace,'Spawn','ScopeLine')
+    if not line or not line:IsA('Model') then note('The hunting line has not loaded.');return false end
+    local cf=line:GetBoundingBox()
+    if not leaveTraining(pass) or not move(CFrame.new(cf.Position+Vector3.new(0,3,1.5)),pass) then return false end
+    return waitFor(function() return NativeScope.isActive() end,3,pass)
+end
+function E.shoot(target,pass)
+    if not target or not target:IsA('BasePart') or not target.Parent or not valid(pass) then return false end
+    if os.clock()<E.NextShot or UIS:GetFocusedTextBox() then return false end
+    E.Aim=target
+    if not pause(.15,pass) then E.Aim=nil;return false end
+    local point=shootingPoint()
+    if not point then E.Aim=nil;note('Move or hide the hub to expose a shooting area.');return false end
+    local sent=clickAt(point,pass)
+    E.NextShot=os.clock()+math.max(.8,S.Interval)
+    E.Aim=nil
+    return sent
+end
+function E.enter(action,pass)
+    if E.busy() then note('Finish the current event before entering another.');return end
+    local target
+    if action=='Treasure' then
+        local remote=E.remote()
+        if not remote or remote:GetAttribute('EventActive')~=true or remote:GetAttribute('Open')~=true then
+            note('Treasure Chest is closed. The hub will not enter a closed event.');return
+        end
+        local clock=E.Storage:GetAttribute('ServerClock')
+        local spent=me:GetAttribute('ChestSpentUntil')
+        if type(spent)=='number' and type(clock)=='number' and spent>clock then
+            note('Your Treasure Chest entry is on cooldown.');return
+        end
+        target=workspace:FindFirstChild('TreasureChestMouth')
+    else
+        local rift=workspace:FindFirstChild('GoldMineRift')
+        if not rift or rift:GetAttribute('Open')~=true then note('The Gold Mine rift is closed.');return end
+        target=rift:FindFirstChild('RiftTarget',true)
+    end
+    if not target then note('The event entrance has not streamed in yet.');return end
+    S.Phase=action..' entry';aim=nil
+    if E.scope(pass) and E.shoot(target,pass) then note('Event entrance shot sent through the native hunting input.') end
+end
+function E.home(pass)
+    local markers=path(workspace,'GoldMine','Markers')
+    local root=char();local best,spot,distance
+    if not markers or not root then return end
+    for _,prompt in ipairs(markers:QueryDescendants('ProximityPrompt')) do
+        if prompt.Enabled and prompt.ActionText=='Go Home' then
+            local cf=E.position(prompt.Parent)
+            if cf then
+                local d=(root.Position-cf.Position).Magnitude
+                if not distance or d<distance then best=prompt;spot=cf;distance=d end
+            end
+        end
+    end
+    if not best then note('No native return-home prompt is available.');return end
+    if distance>best.MaxActivationDistance-1 then
+        if not move(CFrame.new(spot.Position+Vector3.new(0,0,-3)),pass) then return end
+    end
+    if not valid(pass) then return end
+    E.Key=best.KeyboardKeyCode
+    VIM:SendKeyEvent(true,E.Key,false,game)
+    pause(best.HoldDuration+.2,pass);E.release()
+    local confirmed=waitFor(function() return me:GetAttribute('GMStep')=='None' end,12,pass)
+    note(confirmed and 'Returned home from the mine.' or 'Return input sent; waiting for the game transition.')
+end
+function E.step(pass)
+    E.Aim=nil;aim=nil
+    local request=E.Request;E.Request=nil
+    if request then
+        E.release()
+        if request=='Treasure' or request=='Mine' then E.enter(request,pass)
+        elseif request=='Home' then E.home(pass)
+        else
+            local marker=path(workspace,'GoldMine','Markers',request)
+            local cf=E.position(marker)
+            local step=me:GetAttribute('GMStep')
+            if not step or step=='None' then note('Enter the mine before using its travel controls.')
+            elseif cf then S.Phase='Mine travel';move(CFrame.new(cf.Position+Vector3.new(0,3,4)),pass)
+            else note('This mine destination has not streamed in yet.') end
+        end
+        return
+    end
+    if NativeShotCutscene.isPlaying() then
+        if S.AutoContinue and not pendingContinue then pendingContinue=true;lastCatchAt=os.clock()-2 end
+        continueAfterShot(pass);S.Phase='Event reveal';return
+    end
+    if E.AutoTreasure and enabled('TreasureChestMelee') then
+        S.Phase='Treasure targets'
+        if not E.Targets then
+            local module=path(clientModules,'Events','TreasureChest','Targets')
+            if module then E.Targets=requireGame(module) end
+        end
+        local root=char();local target,distance
+        for _,part in ipairs(E.Targets and E.Targets.aim() or {}) do
+            if root and typeof(part)=='Instance' and part:IsA('BasePart') and part.Parent then
+                local d=(part.Position-root.Position).Magnitude
+                if not distance or d<distance then target=part;distance=d end
+            end
+        end
+        if target then E.shoot(target,pass) else note('Waiting for native Treasure Chest targets.') end
+        return
+    end
+    local step=me:GetAttribute('GMStep')
+    if E.AutoHold and type(step)=='string' and step~='None' then
+        local disc=path(gui('GoldMineHud'),'HoldButton','Pop','Disc')
+        if visible(disc) and not UIS:GetFocusedTextBox() then
+            S.Phase='Mine hold input'
+            E.Key=Enum.KeyCode.E
+            VIM:SendKeyEvent(true,E.Key,false,game)
+            local deadline=os.clock()+8
+            repeat task.wait(.05) until not valid(pass) or not E.AutoHold or not visible(disc) or UIS:GetFocusedTextBox() or os.clock()>=deadline
+            E.release();pause(.25,pass)
+            return
+        end
+    end
+    E.release();S.Phase=E.busy() and 'Native event active' or 'Event assist waiting'
+end
+function E.updateStatus()
+    local remote=E.remote()
+    local spent=tonumber(me:GetAttribute('ChestSpentUntil')) or 0
+    local clock=tonumber(E.Storage:GetAttribute('ServerClock')) or workspace:GetServerTimeNow()
+    E.TreasureStatus:Set('Active: '..tostring(remote and remote:GetAttribute('EventActive')==true)..' | Open: '..tostring(remote and remote:GetAttribute('Open')==true)..'\nStage: '..tostring(remote and remote:GetAttribute('Stage') or 'unavailable')..'\nEntry cooldown: '..math.max(0,math.ceil(spent-clock))..'s | Target assist: '..tostring(E.AutoTreasure))
+    local rift=workspace:FindFirstChild('GoldMineRift')
+    E.MineStatus:Set('Gold currency update: '..tostring(E.Storage:GetAttribute('GoldMineGold')==true)..'\nRift open: '..tostring(rift and rift:GetAttribute('Open')==true)..' | Step: '..tostring(me:GetAttribute('GMStep') or 'None')..'\nGoblin Gold: '..tostring(me:GetAttribute('GoblinGold') or 0)..' | Press payout: '..tostring(me:GetAttribute('GMPressPayout') or 0))
+end
+E.TreasureTab:CreateButton({name='Shoot Open Chest Entrance',callback=function() E.queue('Treasure') end})
+toggle(E.TreasureTab,'Assist Native Chest Targets','TreasureAssist',function(value) E.AutoTreasure=value;E.Aim=nil;if value then setMode('Idle') end end)
+E.TreasureTab:CreateText({name='Chest Controls',text='Entry checks the live opening and your cooldown. Target assistance aims at the native vault targets and sends normal clicks. Movement and boss phases use the native event controls. Normal farming pauses while you are inside.'})
+E.MineTab:CreateButton({name='Shoot Open Mine Rift',callback=function() E.queue('Mine') end})
+toggle(E.MineTab,'Hold Visible Native Mine Action','MineHold',function(value) E.AutoHold=value;E.release();if value then setMode('Idle') end end)
+for _,entry in ipairs({{'Campfire','CampFire'},{'Ice Gate','IceGate'},{'Coin Press','Press'},{'Mine Exit','MineRiftHome'}}) do
+    local label,marker=entry[1],entry[2]
+    E.MineTab:CreateButton({name='Travel To '..label,callback=function() E.queue(marker) end})
+end
+E.MineTab:CreateButton({name='Use Nearest Return Home Rift',callback=function() E.queue('Home') end})
+E.MineTab:CreateText({name='Mine Controls',text='Uses the current Goblin Gold mine and real E hold action when its native prompt is visible. Travel requires an active mine visit and stays within the existing 600-stud limit. Fight, aim the flamethrower, and select purchases in the native game UI.'})
+
 local cleaned=false
 local function cleanup()
     if cleaned then return end
-    cleaned=true;S.Alive=false;S.Epoch+=1;aim=nil
+    cleaned=true;E.release();E.Aim=nil;S.Alive=false;S.Epoch+=1;aim=nil
     if activeTween then pcall(function() activeTween:Cancel() end);activeTween=nil end
     pcall(function() Run:UnbindFromRenderStep('LunyxRealAim') end)
     for _,c in ipairs(connections) do pcall(function() c:Disconnect() end) end
@@ -1018,9 +1213,7 @@ end
 settings:CreateButton({name='Unload Hub',callback=cleanup})
 bind(reopenButton.Activated,function() window:ToggleHide() end)
 bind(me:GetAttributeChangedSignal('Caught'),function()
-    local nextSnapshot={};for fingerprint,count in pairs(knownPetCards) do nextSnapshot[fingerprint]=count end
-    if next(captureSnapshot)==nil then captureSnapshot=nextSnapshot end
-    pendingNewPet=true;pendingContinue=true;lastCatchAt=os.clock()
+    P.afterCatch()
 end)
 local settingsAnchor=path(gui('SettingsTopbar'),'Button')
 if settingsAnchor then
@@ -1030,37 +1223,41 @@ end
 bind(stopButton.Activated,stop)
 rawWindow.onUnloaded(function() window.unloaded=true;if S.Alive then cleanup() end end)
 singleColumn()
-local lastViewport=workspace.CurrentCamera.ViewportSize
-bind(workspace.CurrentCamera:GetPropertyChangedSignal('ViewportSize'),function()
-    local size=workspace.CurrentCamera.ViewportSize
-    if size~=lastViewport then
-        lastViewport=size;anchorFloating();identity()
-        singleColumn()
-    end
-end)
+function E.bindCamera()
+    if E.CameraConnection then E.CameraConnection:Disconnect();E.CameraConnection=nil end
+    local camera=workspace.CurrentCamera
+    if not camera then return end
+    E.CameraConnection=bind(camera:GetPropertyChangedSignal('ViewportSize'),function()
+        anchorFloating();identity();singleColumn()
+    end)
+    anchorFloating()
+end
+bind(workspace:GetPropertyChangedSignal('CurrentCamera'),E.bindCamera)
+E.bindCamera()
 bind(me:GetAttributeChangedSignal('GunId'),function()
     aim=nil;huntGun=nil;gunChangedAt=os.clock();shotAt=0;scopeRetryAt=0
 end)
-bind(me.CharacterRemoving,function() S.Epoch+=1;aim=nil;tripReturn=nil;if activeTween then activeTween:Cancel();activeTween=nil end end)
+bind(me.CharacterRemoving,function() E.release();E.Aim=nil;S.Epoch+=1;aim=nil;tripReturn=nil;if activeTween then activeTween:Cancel();activeTween=nil end end)
 local workerCallbacks={}
 local function startWorker(callback) table.insert(workerCallbacks,callback) end
-env.LunyxHub={Revision='UncoveredFire-2',Build='v.1.0.0.Beta',Library='Rayfield Gen 2',State=S,Window=window,Controls=controls,Connections=connections,Cleanup=cleanup,Stop=stop,SetMode=setMode,Refresh=refresh,PickAnimal=pickAnimal,RefreshPets=refreshInventory,PetRows=petRows,EquipBestNow=function() petsRequest='Best' end,CancelSellAll=cancelSellAll,RequestFrost=function(action) if action=='Open' or action=='Odds' or action=='Rewards' or action=='Claim' then frostRequest=action;return true end;return false end,UIRoot=uiRoot,UIFrame=mainFrame,Weapons=catalogue,SelectWeapon=function(name) S.Selected=name;gunDropdown:Set(name,true) end}
+env.LunyxHub={Revision='Pets-Sell-1177-3',Build='v.1.2.0.Beta',Library='Rayfield Gen 2',State=S,Events=E,PetTools=P,Window=window,Controls=controls,Connections=connections,Cleanup=cleanup,Stop=stop,SetMode=setMode,Refresh=refresh,PickAnimal=pickAnimal,RefreshPets=refreshInventory,PetRows=petRows,EquipBestNow=function() petsRequest='Best' end,CancelSellAll=cancelSellAll,UIRoot=uiRoot,UIFrame=mainFrame,Weapons=catalogue,SelectWeapon=function(name) S.Selected=name;gunDropdown:Set(name,true) end}
 startWorker(function()
     while S.Alive and not window.unloaded do
         local pass=S.Epoch
         local ok,err=xpcall(function()
-            if not char() then S.Phase='Respawning';note('Waiting for your character.');return end
+            if not char() then E.release();E.Aim=nil;S.Phase='Respawning';note('Waiting for your character.');return end
             if S.SellConfirmationOpen then S.Phase='Confirm selling';note('Choose Yes or No in the Sell tab warning.');return end
             if exitRequested then
                 if enabled('AfkStation') then leaveTraining(pass) end
                 exitRequested=false
             end
+            if E.Request or E.AutoTreasure or E.AutoHold or E.busy() then E.step(pass);return end
             if travelRequest then
                 local destination=travelRequest;travelRequest=nil;aim=nil;S.Phase='Travel';move(destination,pass);return
             end
             local scenePlaying=NativeShotCutscene.isPlaying()
             if scenePlaying and S.AutoContinue and not pendingContinue and
-                (S.Mode~='Idle' or S.AutoBest or S.AutoEquipAfter or S.Buy or S.BuyUnlocked or petsRequest or frostRequest or S.SellAll or S.SellInventory or S.SellSelected) then
+                (S.Mode~='Idle' or S.AutoBest or S.AutoEquipAfter or S.Buy or S.BuyUnlocked or petsRequest or S.SellAll or S.SellInventory or S.SellSelected) then
                 pendingContinue=true;lastCatchAt=os.clock()-2
             end
             continueAfterShot(pass)
@@ -1069,8 +1266,6 @@ startWorker(function()
             local nativeSellAllReady=bulkSellEnabled() and ((sellShopCount() or 0)>0 or sellAllInventoryToken()~=emptySellAllToken)
             if (nativeSellAllReady or sellCandidate()) and os.clock()>=sellRetryAt then
                 sellPets(pass)
-            elseif frostRequest or (S.FrostAutoClaim and os.clock()>=frostRetryAt and lastFrostSignature~=tostring(me:GetAttribute('FrostTries'))..':'..tostring(me:GetAttribute('FrostClaimed'))) then
-                frostAction(pass)
             elseif petsRequest or (S.AutoEquipAfter and pendingNewPet) or (S.AutoBest and lastPetSignature~=lastBestSignature) then
                 equipPets(pass)
             elseif candidate() and os.clock()>=retryAt then
@@ -1082,7 +1277,7 @@ startWorker(function()
             elseif S.Mode=='Idle' then S.Phase='Idle' end
         end,debug.traceback)
         if not ok then
-            S.Errors+=1;S.LastError=tostring(err);note(S.LastError:sub(1,180));aim=nil
+            E.release();E.Aim=nil;S.Errors+=1;S.LastError=tostring(err);note(S.LastError:sub(1,180));aim=nil
             if activeTween then pcall(function() activeTween:Cancel() end);activeTween=nil end
             if tripReturn and valid(pass) then
                 local destination=tripReturn;tripReturn=nil
@@ -1101,17 +1296,16 @@ end)
 startWorker(function()
     while S.Alive and not window.unloaded do
         local ok,err=pcall(function()
-            refresh();refreshInventory();local owned=ownership();local lines={}
+            E.updateStatus();refresh();refreshInventory();local owned=ownership();local lines={}
             for _,item in ipairs(catalogue) do
                 table.insert(lines,item.name..'  |  '..(owned[item.id] and 'OWNED' or (item.raw or ('$'..tostring(item.cost)))))
             end
             listText:Set(table.concat(lines,'\n'))
-            petsStatus:Set('Auto Best: '..tostring(S.AutoBest)..' | Equip after catch: '..tostring(S.AutoEquipAfter)..'\nPets visible in native menu: '..#petRows())
+            petsStatus:Set('Auto Best: '..tostring(S.AutoBest)..' | Equip after catch: '..tostring(S.AutoEquipAfter)..'\nPets in native inventory: '..#petRows())
             sellStatus:Set('Sell All: '..tostring(S.SellAll and S.SellAllAuthorized)..' | Inventory: '..tostring(S.SellInventory)..' | Selected: '..tostring(S.SellSelected)..'\nConfirmed sales: '..S.SoldCount)
-            frostStatus:Set('Shards: '..tostring(me:GetAttribute('FrostShards') or 0)..'\nTries: '..tostring(me:GetAttribute('FrostTries') or 0)..' | Boosts: '..tostring(me:GetAttribute('FrostBoosts') or 0)..'\nNative claimed: '..tostring(me:GetAttribute('FrostClaimed') or 0)..' | Claim inputs: '..S.FrostClaims)
             farmStatus:Set(S.Phase..'\n'..S.Message)
             buyStatus:Set('Selected: '..S.Selected..'\nCash: '..tostring(cash() or 'unavailable')..' | Reserve: '..tostring(S.Reserve)..'\nConfirmed purchases: '..S.Purchases)
-            stats:Set('v.1.0.0.Beta | '..(mobile and 'Touch layout' or 'Desktop layout')..'\nMax range Z: '..tostring(S.RangeEnd or 'waiting')..'\nTarget: '..tostring(S.Target or 'None')..' | estimated $'..tostring(S.TargetValue or 0)..'/s\nMoney: '..tostring(cash() or 'unavailable')..'\nRange: '..tostring(me:GetAttribute('ScopePoints'))..'\nCaught: '..tostring(me:GetAttribute('Caught'))..'\nGun ID: '..tostring(me:GetAttribute('GunId')))
+            stats:Set('v.1.2.0.Beta | '..(mobile and 'Touch layout' or 'Desktop layout')..'\nMax range Z: '..tostring(S.RangeEnd or 'waiting')..'\nTarget: '..tostring(S.Target or 'None')..' | estimated $'..tostring(S.TargetValue or 0)..'/s\nMoney: '..tostring(cash() or 'unavailable')..'\nRange: '..tostring(me:GetAttribute('ScopePoints'))..'\nCaught: '..tostring(me:GetAttribute('Caught'))..'\nGun ID: '..tostring(me:GetAttribute('GunId')))
             session:Set(string.format('Time: %ds\nRange gained: %d | Animals caught: %d\nPurchases: %d | Shop trips: %d | Errors: %d\nNet cash change: %s',math.floor(os.clock()-started),(tonumber(me:GetAttribute('ScopePoints')) or pointsAtStart)-pointsAtStart,(tonumber(me:GetAttribute('Caught')) or caughtAtStart)-caughtAtStart,S.Purchases,S.Trips,S.Errors,tostring((cash() or cashAtStart)-cashAtStart)))
         end)
         if not ok then S.LastError='UI update: '..tostring(err) end
@@ -1129,4 +1323,4 @@ if mainFrame then
 end
 S.Ready=true
 for _,callback in ipairs(workerCallbacks) do table.insert(threads,task.spawn(callback)) end
-return 'Lunyx Hub v.1.0.0.Beta / Rayfield Gen 2 / '..#catalogue..' weapons / all automation off.'
+return 'Lunyx Hub v.1.2.0.Beta / Rayfield Gen 2 / '..#catalogue..' weapons / all automation off.'
