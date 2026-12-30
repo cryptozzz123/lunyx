@@ -1,7 +1,7 @@
--- Loader Version : 1.0.3
+-- Loader Version : 1.0.4
 
 local placeId = game.PlaceId
- 
+
 if placeId == 205224386 then
     -- Hide and Seek Extreme
     loadstring(game:HttpGet("https://raw.githubusercontent.com/cryptozzz123/lunyx/refs/heads/main/has"))()
@@ -17,4 +17,7 @@ elseif placeId == 120219252362013 then
 elseif placeId == 134649509355224 then
     -- Snipe For Animals
     loadstring(game:HttpGet("https://raw.githubusercontent.com/cryptozzz123/lunyx/refs/heads/main/sfa"))()
+else
+    -- Universal
+    loadstring(game:HttpGet("https://raw.githubusercontent.com/cryptozzz123/lunyx/refs/heads/main/universal"))()
 end
