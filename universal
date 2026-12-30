@@ -1,0 +1,2264 @@
+-- crashy v1.0 [ Beta ] - additional commands
+-- The embedded source lets autoexec reload this exact script without a remote URL.
+local source = [========[
+local CRASHY_SOURCE = ...
+-- crashy v1.0 [ Beta ]
+-- Press ; to type, Tab to complete, Up/Down for history and Esc to dismiss.
+-- The command index and the parser use the same registry.
+local Players = game:GetService("Players")
+local Input = game:GetService("UserInputService")
+local Run = game:GetService("RunService")
+local Tween = game:GetService("TweenService")
+local Lighting = game:GetService("Lighting")
+local player = Players.LocalPlayer
+assert(player, "Crashy needs a local player.")
+local playerGui = player:WaitForChild("PlayerGui", 15)
+assert(playerGui, "PlayerGui did not load.")
+
+local ROOT_NAME = "Crashy_1_0_Beta"
+local old = playerGui:FindFirstChild(ROOT_NAME)
+if old and old:GetAttribute("Crashy") then
+    local stop = old:FindFirstChild("Dispose")
+    if stop and stop:IsA("BindableFunction") then
+        pcall(function() stop:Invoke() end)
+    end
+    old:Destroy()
+end
+
+local rgb = Color3.fromRGB
+local px, scale, dim = UDim2.fromOffset, UDim2.fromScale, UDim2.new
+local mid = Vector2.new(0.5, 0.5)
+local bold = Enum.Font.SourceSansBold
+local colors = {
+    panel = rgb(15, 21, 37), inset = rgb(27, 36, 56), line = rgb(50, 67, 96),
+    ink = rgb(245, 249, 255), soft = rgb(156, 175, 202), ice = rgb(136, 209, 255),
+    mint = rgb(100, 231, 206), snow = rgb(226, 243, 255), warn = rgb(255, 153, 135),
+    hover = rgb(43, 58, 87),
+}
+
+local function make(className, parent, props)
+    local obj = Instance.new(className)
+    for k, v in pairs(props) do obj[k] = v end
+    obj.Parent = parent
+    return obj
+end
+
+local function frame(parent, name, pos, size, color, radius)
+    local obj = make("Frame", parent, {
+        Name = name, Position = pos, Size = size, BorderSizePixel = 0,
+        BackgroundColor3 = color or colors.panel, BackgroundTransparency = color and 0 or 1,
+    })
+    if radius then make("UICorner", obj, {CornerRadius = UDim.new(0, radius)}) end
+    return obj
+end
+
+local function edge(obj, color)
+    return make("UIStroke", obj, {Color = color or colors.line, Thickness = 1,
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border})
+end
+
+local function label(parent, str, pos, size, font, points, color, centered)
+    return make("TextLabel", parent, {
+        Name = "Label", Position = pos, Size = size, BackgroundTransparency = 1,
+        Text = str, Font = font, TextSize = points, TextColor3 = color,
+        TextXAlignment = centered and Enum.TextXAlignment.Center or Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    })
+end
+
+local function button(parent, str, pos, size, color)
+    local b = make("TextButton", parent, {
+        Name = str, Text = str, Size = size, Position = pos, BackgroundColor3 = colors.inset,
+        Font = bold, TextSize = 14, TextColor3 = color or colors.ink,
+        AutoButtonColor = false, BorderSizePixel = 0,
+    })
+    make("UICorner", b, {CornerRadius = UDim.new(0, 6)})
+    b.MouseEnter:Connect(function() b.BackgroundColor3 = colors.hover end)
+    b.MouseLeave:Connect(function() b.BackgroundColor3 = colors.inset end)
+    return b
+end
+
+local function field(parent, name, hint, pos, size, points)
+    return make("TextBox", parent, {
+        Name = name, Text = "", PlaceholderText = hint, ClearTextOnFocus = false,
+        MultiLine = false, Position = pos, Size = size, BorderSizePixel = 0,
+        TextXAlignment = Enum.TextXAlignment.Left, Font = bold, TextSize = points,
+        TextColor3 = colors.ink, PlaceholderColor3 = colors.soft,
+        BackgroundTransparency = 1, ClipsDescendants = true,
+    })
+end
+
+local function glide(obj, duration, goal)
+    local anim = Tween:Create(obj, TweenInfo.new(duration, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), goal)
+    anim:Play()
+    return anim
+end
+
+local function trim(s)
+    return (s:match("^%s*(.-)%s*$") or "")
+end
+
+local screen = make("ScreenGui", nil, {
+    Name = ROOT_NAME, ResetOnSpawn = false, DisplayOrder = 40,
+    IgnoreGuiInset = true, ScreenInsets = Enum.ScreenInsets.None,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+})
+screen:SetAttribute("Crashy", true)
+local dispose = make("BindableFunction", screen, {Name = "Dispose"})
+local root = frame(screen, "Viewport", px(0, 0), scale(1, 1))
+local connections = {}
+local alive = true
+local function watch(signal, fn)
+    local c = signal:Connect(fn)
+    table.insert(connections, c)
+    return c
+end
+
+-- Pixel snow is drawn in strips, with no asset requests.
+local function snowcap(parent, width)
+    local snow = frame(parent, "Snowcap", px(6, -8), px(width-12, 13))
+    snow.ZIndex = 3
+    local rng = Random.new(53)
+    local x, depth = 0, 3
+    while x < width-12 do
+        local span = math.min(width-12-x, rng:NextInteger(5, 13))
+        depth = math.clamp(depth + rng:NextInteger(-1, 1), 2, 5)
+        local drift = math.round(2*math.sin(x/29) + math.cos(x/11))
+        local top = math.clamp(depth + drift, 2, 8)
+        local lip = rng:NextInteger(1,2)
+        frame(snow, "Powder", px(x, 8-top), px(span, top+lip), colors.snow)
+        frame(snow, "Frost", px(x, 8+lip), px(span, 1), rgb(157, 198, 226))
+        x += span
+    end
+    for _,at in ipairs({14, 27, 129, width-97, width-40}) do
+        local n = rng:NextInteger(4, 8)
+        frame(snow,"Ice",px(at, 9),px(4, n-2),colors.snow)
+        frame(snow,"Ice",px(at+1, 9),px(2, n),colors.snow)
+    end
+end
+
+local function snowfall(parent, count, seed)
+    local rng, flakes = Random.new(seed), {}
+    for i = 1, count do
+        local size = rng:NextInteger(1,3)
+        local dot = frame(parent, "Flake", scale(0,0), px(size,size), colors.snow)
+        dot.BackgroundTransparency = rng:NextNumber(0.08,0.65)
+        flakes[i] = {dot, rng:NextNumber(), rng:NextNumber(), 11 + size * 6}
+    end
+    local t, last = 0, -1
+    return function(dt)
+        t += dt
+        if t - last < 1/30 then return end
+        last = t
+        local h = math.max(1, parent.AbsoluteSize.Y)
+        for _, f in ipairs(flakes) do
+            f[1].Position = dim(f[2], math.sin(t*1.3 + 31*f[3])*6, (f[3]+t*f[4]/h)%1, 0)
+        end
+    end
+end
+
+local function wordmark(title)
+    local letters = {
+        c = {"000000","000000","011111","110000","110000","110000","011111"},
+        r = {"00000","00000","11011","11100","11000","11000","11000"},
+        a = {"000000","000000","011110","000011","011111","110011","011111"},
+        s = {"000000","000000","011111","110000","011110","000011","111110"},
+        h = {"110000","110000","110110","111011","110011","110011","110011"},
+        y = {"000000","000000","110011","110011","110011","110011","011111","000011","111110"},
+    }
+    local word = frame(title,"Wordmark",px(15,0),px(330,72))
+    local cursor = 0
+    for letter in ("crashy"):gmatch(".") do
+        local glyph = letters[letter]
+        for y,row in ipairs(glyph) do
+            for left,right in row:gmatch("()1+()") do
+                frame(word, "Pixel", px(cursor+(left-1)*8+(9-y)*2, (y-1)*8),
+                    px((right-left)*8, 8), y>=7 and colors.ice or colors.snow)
+            end
+        end
+        cursor += (#glyph[1]+1)*8
+    end
+    return word
+end
+
+local function pine(parent, x, y, height, color)
+    local tree = frame(parent,"Fir",px(x,y),px(12,height))
+    tree.AnchorPoint = Vector2.new(.5,1)
+    for i=1,5 do
+        local w = i*2
+        frame(tree,"Needles",dim(.5,-w/2,(i-1)*.18,0),dim(0,w,.28,0),color)
+    end
+end
+local function cabin(parent, x, y)
+    local wall = rgb(28,39,53)
+    local house = frame(parent,"Cabin",px(x,y-12),px(24,12),wall)
+    frame(house,"Chimney",px(17,-9),px(3,9),wall)
+    for i=0,3 do
+        frame(house,"Roof",px(3*i-3,-2*i-2),px(30-i*6,2),i==0 and rgb(134,184,212) or colors.snow)
+    end
+    for _,a in ipairs({4,14}) do
+        local pane = frame(house,"Light",px(a,3),px(6,5),rgb(255,198,111))
+        frame(pane,"Trim",px(2,0),px(2,5),wall)
+    end
+end
+local function landscape(panel)
+    local sky = frame(panel,"Header",px(1,1),px(476,84),rgb(255,255,255),12)
+    make("UIGradient", sky, {Color=ColorSequence.new({
+        ColorSequenceKeypoint.new(0,rgb(19,27,50)),
+        ColorSequenceKeypoint.new(.52,rgb(32,47,88)),
+        ColorSequenceKeypoint.new(1,rgb(55,55,107)),
+    })})
+    local rng = Random.new(415)
+    -- An aurora drawn in the same pixel grid as the trees.
+    for i=0,59 do
+        local x = 157+i*5
+        local y = math.floor(42+12*math.sin(i*.119)+5*math.sin(i*.24))
+        local shade = Color3.fromRGB(83+math.floor(i*1.6),239-math.floor(i*1.3),234)
+        local glow = frame(sky,"Aurora",px(x,2),px(5,y),shade)
+        glow.BackgroundTransparency = math.min(.41 + .20*math.cos(i*.46) + math.abs(i-29)/87,.96)
+        make("UIGradient",glow,{Rotation=90,Transparency=NumberSequence.new(1,.05)})
+    end
+    for i=1,37 do
+        local pt = frame(sky,"Star",px(rng:NextInteger(156,420),rng:NextInteger(6,57)),px(2,2),colors.snow)
+        pt.BackgroundTransparency = rng:NextNumber(.22,.67)
+        if i%11==0 then
+            frame(pt,"Cross",px(-2,0),px(6,1),colors.snow)
+            frame(pt,"Cross",px(0,-2),px(1,6),colors.snow)
+        end
+    end
+    local halo = frame(sky,"Halo",px(326,10),px(32,32),rgb(255,241,194),16)
+    halo.BackgroundTransparency=.88
+    frame(sky,"Moon",px(332,16),px(20,20),rgb(255,243,204),10)
+    local crest = {73,65,58,49,40,32,41,50,48,55,61,65,60,54,46,41,35,43,49,56,49,44,50,56,58,62}
+    for i,y in ipairs(crest) do
+        local x = 216+(i-1)*10
+        frame(sky,"Ridge",px(x,y),px(10,84-y),rgb(50,72,109))
+        if y<=50 then frame(sky,"Frost",px(x,y),px(10,math.floor((53-y)*.66)),rgb(155,203,232)) end
+    end
+    for i=1,40 do
+        local x = 157+8*(i-1)
+        local h = math.floor(7+math.abs(math.sin(i*.36))*math.min(i,22)*rng:NextNumber(.45,1.25))
+        if x>297 and x<338 then h = 8 end
+        pine(sky,x,80,h,rgb(17,26,47))
+    end
+    cabin(sky,305,77)
+    frame(sky,"Ground",px(0,76),px(476,9),colors.panel)
+    local logo = wordmark(sky)
+    logo.Position=px(18,14)
+    make("UIScale",logo,{Scale=.375})
+    label(sky,"v1.0  [ Beta ]",px(21,46),px(140,22),bold,16,colors.ice)
+end
+
+-- Small monochrome glyphs, one run of pixels per frame.
+local glyphs = {
+    eye={"000000000","000111000","011000110","100010001","100111001","100010001","011000110","000111000","000000000"},
+    back={"000000000","001000000","010000000","111111100","010000010","001000010","000000010","001111100","000000000"},
+    zoom={"111000111","100000001","100000001","000010000","000111000","000010000","100000001","100000001","111000111"},
+    sun={"000010000","010000010","000111000","001000100","101000101","001000100","000111000","010000010","000010000"},
+    moon={"000111000","001010000","010010000","100010000","100001000","100000111","010000010","001000100","000111000"},
+    reload={"000000000","001111000","010000101","100000011","100000111","100000000","010000010","001111100","000000000"},
+    hop={"000000000","100010000","010001000","001000100","000100010","001000100","010001000","100010000","000000000"},
+    list={"000000000","101111111","000000000","000000000","101111111","000000000","000000000","101111111","000000000"},
+    fly={"000010000","000111000","001111100","010111010","000111000","000111000","000000000","111111111","000000000"},
+    ghost={"000111000","001111100","011111110","011010110","011111110","011111110","011111110","010101010","000000000"},
+    speed={"000001110","000011100","000111000","001111110","000011100","000111000","001110000","001100000","000000000"},
+    jump={"000010000","000101000","001000100","010000010","000000000","000010000","000101000","001000100","010000010"},
+    height={"000010000","000111000","001010100","000010000","000010000","000010000","001010100","000111000","000010000"},
+    car={"000000000","000111000","001000100","011111110","110000011","111111111","101111101","010000010","000000000"},
+    cam={"000000000","001110000","111111111","100000001","100011001","100100101","100011001","111111111","000000000"},
+}
+local function glyph(parent, key, tint)
+    local icon=frame(parent,"Icon",px(7,16),px(18,18))
+    for y,row in ipairs(glyphs[key]) do
+        for start,stop in row:gmatch("()1+()") do
+            frame(icon,"Pixel",px((start-1)*2,(y-1)*2),px((stop-start)*2,2),tint)
+        end
+    end
+end
+
+
+local bar = frame(root,"Bar",scale(.5,.73),px(478,52),colors.panel,10)
+bar.AnchorPoint, bar.Visible = mid, false
+local barEdge=edge(bar)
+local shimmer=frame(bar,"Frostline",px(14,50),px(450,2),rgb(255,255,255),1)
+make("UIGradient",shimmer,{
+    Color=ColorSequence.new({ColorSequenceKeypoint.new(0,colors.ice),ColorSequenceKeypoint.new(.6,colors.mint),
+        ColorSequenceKeypoint.new(1,rgb(163,146,255))}),
+    Transparency=NumberSequence.new({NumberSequenceKeypoint.new(0,1),NumberSequenceKeypoint.new(.45,.06),
+        NumberSequenceKeypoint.new(1,1)}),
+})
+local barScale = make("UIScale",bar,{Scale=1})
+local air = frame(bar,"Snowfall",px(6,-52),px(466,51))
+air.ClipsDescendants = true
+local snow = snowfall(air, 19, 313)
+pine(bar,357,-4,14,colors.ice)
+pine(bar,370,-2,22,colors.snow)
+pine(bar,384,-5,17,colors.ice)
+pine(bar,435,-5,19,colors.snow)
+pine(bar,447,-4,13,colors.ice)
+cabin(bar,398,-4)
+snowcap(bar,478)
+for i=0,6 do
+    frame(bar,"Prompt",px(16+(3-math.abs(3-i))*2,20+i*2),px(4,2),colors.ice)
+end
+frame(bar,"Caret",px(26,32),px(9,2),colors.ice)
+local ghost = label(bar,"",px(49,4),px(332,46),bold,21,rgb(108,129,151))
+ghost.TextTruncate = Enum.TextTruncate.None
+ghost.ClipsDescendants = true
+local entry = field(bar,"Command","Type a command",px(49,4),px(332,46),21)
+local indexButton = button(bar,"cmds",px(392,12),px(73,29),colors.snow)
+indexButton.Text = ""
+for i=0,2 do
+    frame(indexButton,"Rule",px(10,10+i*4),px(11,1),colors.ice)
+end
+label(indexButton,"cmds",px(28,0),px(41,29),bold,16,colors.ink)
+entry.Focused:Connect(function() barEdge.Color=colors.ice end)
+entry.FocusLost:Connect(function() barEdge.Color=colors.line end)
+
+local panel = frame(root,"Commands",scale(.5,.5),px(478,510),colors.panel,12)
+panel.AnchorPoint, panel.Visible, panel.Active = mid,false,true
+edge(panel)
+local panelScale = make("UIScale",panel,{Scale=1})
+landscape(panel)
+local closeIndex = button(panel,"",px(437,11),px(29,29))
+closeIndex.Name = "Close"
+for _,angle in ipairs({45,-45}) do
+    local stroke = frame(closeIndex,"Cross",scale(.5,.5),px(14,2),colors.snow)
+    stroke.AnchorPoint, stroke.Rotation = mid, angle
+end
+local searchWell = frame(panel,"Search",px(17,90),px(444,36),colors.inset,7)
+local glass = frame(searchWell,"Ring",px(14,10),px(11,11),nil,6)
+edge(glass,colors.soft)
+local handle = frame(searchWell,"Handle",px(23,22),px(6,2),colors.soft)
+handle.Rotation = 45
+local search = field(searchWell,"Filter","Search commands",px(40,0),px(323,36),18)
+local countLabel = label(searchWell,"",px(377,0),px(61,36),bold,16,colors.soft,true)
+local list = make("ScrollingFrame",panel,{
+    Name="Results", Position=px(17,174), Size=px(446,364), BackgroundTransparency=1,
+    BorderSizePixel=0, ScrollBarThickness=3, ScrollBarImageColor3=colors.line, CanvasSize=px(0,0),
+    ScrollingDirection=Enum.ScrollingDirection.Y, ClipsDescendants=true,
+})
+local empty = label(list,"No matching commands",px(0,12),px(440,42),bold,17,colors.soft,true)
+
+local toast = frame(root,"Notification",dim(.5,0,0,55),px(378,60),colors.panel,10)
+toast.AnchorPoint, toast.Visible, toast.ZIndex = Vector2.new(.5,0),false,12
+local toastScale = make("UIScale",toast,{Scale=1})
+edge(toast)
+local badge=frame(toast,"Badge",px(14,15),px(30,30),colors.ice,15)
+local symbol=label(badge,"!",px(0,-1),px(30,30),bold,22,colors.panel,true)
+local toastTitle=label(toast,"",px(56,6),px(303,21),bold,17,colors.ice)
+local toastText=label(toast,"",px(56,26),px(311,24),bold,15,colors.ink)
+local timer=frame(toast,"Timer",px(15,57),px(348,2),colors.ice,1)
+local noticeId=0
+local function notice(msg, bad, duration, heading)
+    if not alive then return end
+    noticeId+=1
+    local stamp=noticeId
+    local seconds=duration or (bad and 4 or 2.3)
+    local tint=bad and colors.warn or colors.mint
+    toastTitle.Text=heading or (bad and "Command failed" or "crashy")
+    toastTitle.TextColor3, badge.BackgroundColor3, timer.BackgroundColor3=tint,tint,tint
+    toastText.Text=msg
+    symbol.Text=bad and "!" or "i"
+    toast.Position=dim(.5,0,0,41)
+    toast.Visible=true
+    timer.Size=px(348,2)
+    glide(toast,.21,{Position=dim(.5,0,0,55)})
+    Tween:Create(timer,TweenInfo.new(seconds,Enum.EasingStyle.Linear),{Size=px(0,2)}):Play()
+    task.delay(seconds,function()
+        if alive and stamp==noticeId then toast.Visible=false end
+    end)
+end
+
+-- The title area owns dragging; command fields and scrolling keep their input.
+local panelMotion = {fit = 1, anchor = Vector2.new(0.5, 0.5), opened = false, stamp = 0}
+do
+    local dragArea = make("Frame", panel, {
+        Name = "DragArea", Position = px(0, 0), Size = px(430, 84),
+        BackgroundTransparency = 1, BorderSizePixel = 0, Active = true, ZIndex = 5,
+    })
+    local drag
+    local positionTween, scaleTween
+    local settling = false
+
+    local function cancelTweens()
+        if positionTween then positionTween:Cancel() positionTween = nil end
+        if scaleTween then scaleTween:Cancel() scaleTween = nil end
+    end
+
+    local function clampCenter(center)
+        local size = root.AbsoluteSize
+        local halfWidth = panel.Size.X.Offset * panelMotion.fit / 2
+        local halfHeight = panel.Size.Y.Offset * panelMotion.fit / 2
+        return Vector2.new(
+            math.clamp(center.X, math.min(halfWidth + 12, size.X / 2), math.max(size.X - halfWidth - 12, size.X / 2)),
+            math.clamp(center.Y, math.min(halfHeight + 12, size.Y / 2), math.max(size.Y - halfHeight - 12, size.Y / 2))
+        )
+    end
+
+    local function remember(center)
+        panelMotion.center = clampCenter(center)
+        local size = root.AbsoluteSize
+        panelMotion.anchor = Vector2.new(panelMotion.center.X / math.max(size.X, 1),
+            panelMotion.center.Y / math.max(size.Y, 1))
+    end
+
+    local function animate(duration, offset, factor)
+        cancelTweens()
+        local center = panelMotion.center
+        positionTween = glide(panel, duration, {Position = px(center.X, center.Y + offset)})
+        scaleTween = glide(panelScale, duration, {Scale = panelMotion.fit * factor})
+    end
+
+    function panelMotion.layout(fit)
+        panelMotion.fit = fit
+        panelMotion.stamp += 1
+        cancelTweens()
+        drag, settling = nil, false
+        local size = root.AbsoluteSize
+        remember(Vector2.new(size.X * panelMotion.anchor.X, size.Y * panelMotion.anchor.Y))
+        panelScale.Scale = fit
+        panel.Position = px(panelMotion.center.X, panelMotion.center.Y)
+        if not panelMotion.opened then panel.Visible = false end
+    end
+
+    function panelMotion.open()
+        panelMotion.stamp += 1
+        cancelTweens()
+        drag, settling = nil, false
+        panelMotion.opened = true
+        panel.Visible = true
+        local center = panelMotion.center
+        panel.Position = px(center.X, center.Y + 14)
+        panelScale.Scale = panelMotion.fit * 0.96
+        animate(0.22, 0, 1)
+    end
+
+    function panelMotion.close()
+        if not panelMotion.opened then return end
+        panelMotion.opened = false
+        panelMotion.stamp += 1
+        local stamp = panelMotion.stamp
+        drag, settling = nil, false
+        animate(0.14, 10, 0.97)
+        task.delay(0.14, function()
+            if alive and stamp == panelMotion.stamp and not panelMotion.opened then
+                panel.Visible = false
+            end
+        end)
+    end
+
+    function panelMotion.cleanup()
+        panelMotion.stamp += 1
+        panelMotion.opened = false
+        drag, settling = nil, false
+        cancelTweens()
+    end
+
+    watch(dragArea.InputBegan, function(input)
+        local kind = input.UserInputType
+        if not panelMotion.opened or (kind ~= Enum.UserInputType.MouseButton1
+            and kind ~= Enum.UserInputType.Touch) or drag then return end
+        panelMotion.stamp += 1
+        cancelTweens()
+        panelScale.Scale = panelMotion.fit
+        local at, size = panel.AbsolutePosition, panel.AbsoluteSize
+        local origin = root.AbsolutePosition
+        remember(Vector2.new(at.X + size.X / 2 - origin.X, at.Y + size.Y / 2 - origin.Y))
+        panel.Position = px(panelMotion.center.X, panelMotion.center.Y)
+        drag = {input = input, start = Vector2.new(input.Position.X, input.Position.Y), center = panelMotion.center}
+    end)
+
+    watch(Input.InputChanged, function(input)
+        if not drag then return end
+        local mouse = drag.input.UserInputType == Enum.UserInputType.MouseButton1
+        if (mouse and input.UserInputType == Enum.UserInputType.MouseMovement) or input == drag.input then
+            local point = Vector2.new(input.Position.X, input.Position.Y)
+            remember(drag.center + point - drag.start)
+            settling = true
+        end
+    end)
+
+    watch(Input.InputEnded, function(input)
+        if drag and input == drag.input then drag = nil end
+    end)
+    watch(Input.WindowFocusReleased, function() drag = nil end)
+
+    watch(Run.RenderStepped, function(dt)
+        if not panelMotion.opened or not settling then return end
+        local targetPosition = px(panelMotion.center.X, panelMotion.center.Y)
+        panel.Position = panel.Position:Lerp(targetPosition, 1 - math.exp(-28 * dt))
+        local dx = panel.Position.X.Offset - panelMotion.center.X
+        local dy = panel.Position.Y.Offset - panelMotion.center.Y
+        if dx * dx + dy * dy < 0.04 then
+            panel.Position = targetPosition
+            settling = false
+        end
+    end)
+end
+
+
+local function layout()
+    local size=root.AbsoluteSize
+    local fit=math.clamp((size.X-28)/478,.1,1)
+    barScale.Scale=math.min(fit,math.clamp(size.Y/330,.1,1))
+    toastScale.Scale=math.clamp((size.X-24)/378,.1,1)
+    local panelFit=math.min(fit,math.clamp((size.Y-50)/328,.1,1))
+    local height=math.clamp(math.floor((size.Y-70)/panelFit),256,636)
+    panel.Size=px(478,height)
+    list.Size=px(446,height-186)
+    panelMotion.layout(panelFit)
+end
+root:GetPropertyChangedSignal("AbsoluteSize"):Connect(layout)
+
+
+local function humanoid(p)
+    local char = p and p.Character
+    local h = char and char:FindFirstChildOfClass("Humanoid")
+    if h and h.Health > 0 then return h end
+    return nil
+end
+
+local function resolvePlayer(arg, current)
+    local query = arg:lower():gsub("^@","")
+    if arg=="@" then return nil,"Enter a username after @." end
+    if query == "me" then return player end
+    local exact, partial, cycle = {},{},{}
+    for _,p in ipairs(Players:GetPlayers()) do
+        local name, display = p.Name:lower(),p.DisplayName:lower()
+        if name == query then return p end
+        if display == query then table.insert(exact,p) end
+        if name:sub(1,#query)==query or display:sub(1,#query)==query then
+            table.insert(partial,p)
+        end
+        if p ~= player and humanoid(p) then table.insert(cycle,p) end
+    end
+    if query == "" then
+        if #cycle == 0 then return nil,"No other players are ready." end
+        table.sort(cycle,function(a,b) return a.UserId < b.UserId end)
+        return cycle[(table.find(cycle,current) or 0)%#cycle+1]
+    end
+    local matches = #exact>0 and exact or partial
+    if #matches == 1 then return matches[1] end
+    return nil, #matches>1 and "More than one match. Type a username." or "Player not found."
+end
+
+-- Preserve each camera's own values, including cameras replaced during respawn.
+local target, wantedFov
+local subjects = setmetatable({}, {__mode="k"})
+local fields = setmetatable({}, {__mode="k"})
+local function applyView()
+    local camera = workspace.CurrentCamera
+    if not camera then return end
+    if wantedFov then
+        if fields[camera]==nil then fields[camera] = camera.FieldOfView end
+        camera.FieldOfView = wantedFov
+    end
+    if target then
+        local h = humanoid(target)
+        if h then
+            if not subjects[camera] then
+                subjects[camera] = {subject=camera.CameraSubject, kind=camera.CameraType}
+            end
+            camera.CameraType = Enum.CameraType.Custom
+            camera.CameraSubject = h
+        end
+    end
+end
+
+local function stopView()
+    target = nil
+    for camera,saved in pairs(subjects) do
+        if camera.Parent then
+            local prev = saved.subject
+            if not prev or not prev:IsDescendantOf(workspace) or (prev:IsA("Humanoid") and prev.Health<=0) then
+                prev = humanoid(player)
+            end
+            if prev then camera.CameraSubject = prev end
+            camera.CameraType = saved.kind
+        end
+    end
+    table.clear(subjects)
+    return "Spectate off"
+end
+local function view(arg)
+    local who, err = resolvePlayer(arg,target)
+    if not who then return nil,err end
+    if who == player then return stopView() end
+    if not humanoid(who) then return nil,"That player is respawning." end
+    if not workspace.CurrentCamera then return nil,"Camera unavailable." end
+    target = who
+    applyView()
+    return "Watching @"..who.Name
+end
+local function setFov(arg)
+    local n = tonumber(arg)
+    if not n or n~=n or n<1 or n>120 then return nil,"Use fov with a number from 1 to 120." end
+    if not workspace.CurrentCamera then return nil,"Camera unavailable." end
+    wantedFov = n
+    applyView()
+    return "Field of view  "..tostring(n)
+end
+local function resetFov()
+    wantedFov = nil
+    for camera,oldValue in pairs(fields) do
+        if camera.Parent then camera.FieldOfView = oldValue end
+    end
+    table.clear(fields)
+    return "Field of view restored"
+end
+watch(workspace:GetPropertyChangedSignal("CurrentCamera"),applyView)
+watch(Players.PlayerRemoving,function(p)
+    if p==target then
+        stopView()
+        notice("Player left. Spectate off.")
+    end
+end)
+local elapsed = 0
+watch(Run.Heartbeat,function(dt)
+    if not target then return end
+    elapsed += dt
+    if elapsed < .25 then return end
+    elapsed = 0
+    local camera, h = workspace.CurrentCamera, humanoid(target)
+    if camera and h and camera.CameraSubject~=h then applyView() end
+end)
+
+local bright = {
+    Brightness=2.4, ClockTime=14, GlobalShadows=false,
+    Ambient=rgb(198,198,198), OutdoorAmbient=rgb(206,206,206), FogEnd=100000,
+}
+local originalLight = {}
+local function fullbright()
+    for key,value in pairs(bright) do
+        if originalLight[key]==nil then originalLight[key] = Lighting[key] end
+        Lighting[key] = value
+    end
+    return "Fullbright on"
+end
+local function restoreLight()
+    for key,value in pairs(originalLight) do Lighting[key] = value end
+    table.clear(originalLight)
+    return "Lighting restored"
+end
+
+-- Only issue requests for the local player and the current place.
+local Teleports = game:GetService("TeleportService")
+local pending
+local function cancelRequest(request, reason)
+    if not alive or pending ~= request then return end
+    pending = nil
+    notice(reason, true, 4, request.name.." failed")
+end
+
+watch(Teleports.TeleportInitFailed, function(who, result, detail, placeId)
+    if not pending or who ~= player or (placeId and placeId ~= 0 and placeId ~= game.PlaceId) then return end
+    local reason = (type(detail) == "string" and detail ~= "") and detail or result.Name
+    cancelRequest(pending, reason)
+end)
+
+local function requestTravel(rejoin, arg)
+    if pending then return nil,"A teleport is already pending." end
+    if game.PlaceId <= 0 then return nil,"This place has no published destination." end
+    local id = rejoin and game.JobId or arg
+    if not rejoin and id ~= "" then
+        local a,b,c,d,e = id:match("^(%x+)%-(%x+)%-(%x+)%-(%x+)%-(%x+)$")
+        if not a or #a~=8 or #b~=4 or #c~=4 or #d~=4 or #e~=12 then
+            return nil,"Use a server ID or leave it blank for matchmaking."
+        end
+        if id:lower() == game.JobId:lower() then return nil,"That is your current server. Use rj to rejoin." end
+    end
+    local request = {name = rejoin and "Rejoin" or "Server hop"}
+    pending = request
+    task.delay(18, function()
+        cancelRequest(request, "No response from Roblox. You can retry.")
+    end)
+    local ok, failure = pcall(function()
+        if id == "" then
+            Teleports:Teleport(game.PlaceId, player)
+        else
+            Teleports:TeleportToPlaceInstance(game.PlaceId, id, player)
+        end
+    end)
+    if not ok then
+        if pending == request then pending = nil end
+        warn("Crashy / "..request.name, failure)
+        return nil,"Roblox rejected the teleport request. Try again."
+    end
+    if pending ~= request then return nil, "The teleport could not start." end
+    if rejoin then return "Rejoining this place..." end
+    return id == "" and "Requesting a match from Roblox..." or "Joining the selected server..."
+end
+local function rejoin()
+    return requestTravel(true,"")
+end
+local function hop(arg)
+    return requestTravel(false,arg)
+end
+
+
+-- Movement: fly, vehicle fly, noclip, freecam and humanoid stat overrides.
+local HUGE = Vector3.new(1e9, 1e9, 1e9)
+
+local function readNumber(arg, lo, hi)
+    local n = tonumber(arg)
+    if not n or n ~= n or n < lo or n > hi then return nil end
+    return n
+end
+
+local function rootPart()
+    local char = player.Character
+    return char and (char:FindFirstChild("HumanoidRootPart")
+        or char:FindFirstChild("Torso") or char:FindFirstChild("UpperTorso"))
+end
+
+-- Camera-relative move input. Uses the game's own controls so touch and gamepad work too.
+local controls, controlsLoading
+local function getControls()
+    if controls then return controls end
+    if not controlsLoading then
+        controlsLoading = true
+        task.spawn(function()
+            local ok, res = pcall(function()
+                local scripts = player:WaitForChild("PlayerScripts", 5)
+                local module = scripts and scripts:WaitForChild("PlayerModule", 5)
+                return module and require(module):GetControls()
+            end)
+            controls = ok and res or nil
+        end)
+    end
+    return controls
+end
+
+local function moveVector()
+    local c = getControls()
+    if c then
+        local ok, v = pcall(c.GetMoveVector, c)
+        if ok and typeof(v) == "Vector3" then return v end
+    end
+    if Input:GetFocusedTextBox() then return Vector3.zero end
+    local x = (Input:IsKeyDown(Enum.KeyCode.D) and 1 or 0) - (Input:IsKeyDown(Enum.KeyCode.A) and 1 or 0)
+    local z = (Input:IsKeyDown(Enum.KeyCode.S) and 1 or 0) - (Input:IsKeyDown(Enum.KeyCode.W) and 1 or 0)
+    return Vector3.new(x, 0, z)
+end
+
+local function climb(h, allowJump)
+    if Input:GetFocusedTextBox() then return 0 end
+    local up = Input:IsKeyDown(Enum.KeyCode.E)
+        or (allowJump and (Input:IsKeyDown(Enum.KeyCode.Space) or (h ~= nil and h.Jump)))
+    local down = Input:IsKeyDown(Enum.KeyCode.Q) or Input:IsKeyDown(Enum.KeyCode.LeftControl)
+    return (up and 1 or 0) - (down and 1 or 0)
+end
+
+-- Camera-relative flight uses PlayerModule input on desktop, touch and gamepad.
+local beforeFlight
+local function makeFlight(pick, onFoot)
+    local f = {on = false, speed = 50}
+    local vel, gyro, part, activeHumanoid, oldPlatformStand
+    function f.release()
+        if vel then vel:Destroy() end
+        if gyro then gyro:Destroy() end
+        vel, gyro, part = nil, nil, nil
+        if activeHumanoid and activeHumanoid.Parent and oldPlatformStand ~= nil then
+            activeHumanoid.PlatformStand = oldPlatformStand
+        end
+        activeHumanoid, oldPlatformStand = nil, nil
+    end
+    function f.step()
+        if not f.on then return end
+        local h, cam = humanoid(player), workspace.CurrentCamera
+        local body = h and cam and pick(h)
+        if not body or body.Anchored then
+            if part then f.release() end
+            return
+        end
+        if part ~= body or activeHumanoid ~= h or not vel or not gyro
+            or vel.Parent ~= body or gyro.Parent ~= body then
+            f.release()
+            part, activeHumanoid = body, h
+            if onFoot then oldPlatformStand = h.PlatformStand end
+            vel = make("BodyVelocity", body, {Name = "CrashyFlightVelocity", MaxForce = HUGE,
+                Velocity = Vector3.zero, P = 10000})
+            gyro = make("BodyGyro", body, {Name = "CrashyFlightGyro", MaxTorque = HUGE,
+                P = 1000, D = 50, CFrame = cam.CFrame})
+        end
+        if onFoot then h.PlatformStand = true end
+        local mv = moveVector()
+        local direction = cam.CFrame.RightVector * mv.X + cam.CFrame.LookVector * -mv.Z
+            + Vector3.new(0, climb(h, onFoot), 0)
+        if direction.Magnitude > 1 then direction = direction.Unit end
+        vel.Velocity = direction * f.speed
+        gyro.CFrame = cam.CFrame
+    end
+    return f
+end
+
+local function seatedRoot(h)
+    local seat = h.SeatPart
+    if seat then
+        local body = seat.AssemblyRootPart or seat
+        if not body.Anchored then return body end
+        return nil
+    end
+    local root = rootPart()
+    return root and not root.Anchored and root or nil
+end
+
+local flight = makeFlight(function() return rootPart() end, true)
+local carFlight = makeFlight(seatedRoot, false)
+
+local function disengage(f, name)
+    f.on = false
+    f.release()
+    return name .. " off"
+end
+
+local function startFly(arg)
+    local speed = arg ~= "" and readNumber(arg, 1, 1000) or flight.speed
+    if not speed then return nil, "Use fly with a speed from 1 to 1000, or leave it blank." end
+    local h, root = humanoid(player), rootPart()
+    if not h or not root or root.Anchored then return nil, "Your character is not ready." end
+    if beforeFlight then beforeFlight() end
+    if carFlight.on then disengage(carFlight, "Vehicle fly") end
+    flight.speed, flight.on = speed, true
+    getControls()
+    return "Fly on / speed " .. tostring(speed)
+end
+
+local function stopFly()
+    return disengage(flight, "Fly")
+end
+
+local function startVehicleFly(arg)
+    local multiplier = arg ~= "" and readNumber(arg, 0.1, 100) or carFlight.speed / 50
+    if not multiplier then return nil, "Use vfly with a multiplier from 0.1 to 100, or leave it blank." end
+    local h = humanoid(player)
+    if not h or not seatedRoot(h) then return nil, "Your character or vehicle is not ready." end
+    if beforeFlight then beforeFlight() end
+    if flight.on then disengage(flight, "Fly") end
+    carFlight.speed, carFlight.on = multiplier * 50, true
+    getControls()
+    return "Vehicle fly on / multiplier " .. tostring(multiplier)
+end
+
+local function stopVehicleFly()
+    return disengage(carFlight, "Vehicle fly")
+end
+
+-- Noclip only restores the parts it actually switched off.
+local noclip = {on = false, parts = setmetatable({}, {__mode = "k"})}
+local function startNoclip()
+    noclip.on = true
+    return "Noclip on"
+end
+local function stopNoclip()
+    noclip.on = false
+    for part in pairs(noclip.parts) do
+        if part.Parent then part.CanCollide = true end
+    end
+    table.clear(noclip.parts)
+    return "Noclip off"
+end
+watch(Run.Stepped, function()
+    if not noclip.on and not noclip.walk and not noclip.travel then return end
+    local char = player.Character
+    if not char then return end
+    for _, d in ipairs(char:GetDescendants()) do
+        if d:IsA("BasePart") and d.CanCollide then
+            noclip.parts[d] = true
+            d.CanCollide = false
+        end
+    end
+end)
+
+-- Freecam detaches the camera and holds the character still while it runs.
+local free = {on = false, speed = 50, yaw = 0, pitch = 0, saved = nil, root = nil, was = false, lock = false}
+local function freezeBody()
+    local r = rootPart()
+    if r and free.root ~= r then
+        if free.root and free.root.Parent and not free.was then free.root.Anchored = false end
+        free.root, free.was = r, r.Anchored
+        r.Anchored = true
+    end
+end
+local function thawBody()
+    local r = free.root
+    if r and r.Parent and not free.was then r.Anchored = false end
+    free.root, free.was = nil, false
+end
+local function stopFreecam()
+    if not free.on then return "Freecam off" end
+    free.on = false
+    thawBody()
+    if free.lock then
+        free.lock = false
+        Input.MouseBehavior = Enum.MouseBehavior.Default
+    end
+    local cam = workspace.CurrentCamera
+    if cam and free.saved then
+        local sub = free.saved.subject
+        if not sub or not sub:IsDescendantOf(workspace) then sub = humanoid(player) end
+        if sub then cam.CameraSubject = sub end
+        cam.CameraType = free.saved.kind
+    end
+    free.saved = nil
+    return "Freecam off"
+end
+local function startFreecam(arg)
+    local cam = workspace.CurrentCamera
+    if not cam then return nil, "Camera unavailable." end
+    if arg ~= "" then
+        local n = readNumber(arg, 1, 1000)
+        if not n then return nil, "Use a speed from 1 to 1000, or leave it blank." end
+        free.speed = n
+    end
+    if free.on then return "Freecam speed  "..tostring(free.speed) end
+    if beforeFlight then beforeFlight() end
+    stopView()
+    free.on = true
+    free.saved = {subject = cam.CameraSubject, kind = cam.CameraType}
+    local look = cam.CFrame.LookVector
+    free.yaw = math.atan2(-look.X, -look.Z)
+    free.pitch = math.asin(math.clamp(look.Y, -1, 1))
+    cam.CameraType = Enum.CameraType.Scriptable
+    return "Freecam on  /  hold right mouse to look"
+end
+local function freeLook(delta)
+    free.yaw -= delta.X * 0.0035
+    free.pitch = math.clamp(free.pitch - delta.Y * 0.0035, -1.5, 1.5)
+end
+local function freeStep(dt)
+    if not free.on then return end
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+    if cam.CameraType ~= Enum.CameraType.Scriptable then cam.CameraType = Enum.CameraType.Scriptable end
+    freezeBody()
+    local rot = CFrame.fromOrientation(free.pitch, free.yaw, 0)
+    local mv = moveVector()
+    local dir = rot:VectorToWorldSpace(Vector3.new(mv.X, 0, mv.Z)) + Vector3.new(0, climb(humanoid(player), true), 0)
+    if dir.Magnitude > 1 then dir = dir.Unit end
+    local boost = (not Input:GetFocusedTextBox() and Input:IsKeyDown(Enum.KeyCode.LeftShift)) and 3 or 1
+    cam.CFrame = CFrame.new(cam.CFrame.Position + dir * free.speed * boost * dt) * rot
+end
+watch(Input.InputBegan, function(input, processed)
+    if free.on and not processed and input.UserInputType == Enum.UserInputType.MouseButton2 then
+        free.lock = true
+        Input.MouseBehavior = Enum.MouseBehavior.LockCurrentPosition
+    end
+end)
+watch(Input.InputEnded, function(input)
+    if free.lock and input.UserInputType == Enum.UserInputType.MouseButton2 then
+        free.lock = false
+        Input.MouseBehavior = Enum.MouseBehavior.Default
+    end
+end)
+watch(Input.InputChanged, function(input, processed)
+    if not free.on then return end
+    local kind = input.UserInputType
+    if kind == Enum.UserInputType.MouseMovement then
+        if free.lock then freeLook(input.Delta) end
+    elseif kind == Enum.UserInputType.Touch and not processed then
+        freeLook(input.Delta)
+    end
+end)
+
+watch(Run.RenderStepped, function(dt)
+    flight.step()
+    carFlight.step()
+    freeStep(dt)
+end)
+
+-- Speed, jump power and hip height are re-applied each frame so games cannot quietly reset them.
+local statSpec = {
+    speed = {prop = "WalkSpeed", label = "Walk speed"},
+    jump = {prop = "JumpPower", label = "Jump power"},
+    hip = {prop = "HipHeight", label = "Hip height"},
+}
+local wanted = {}
+local remembered = setmetatable({}, {__mode = "k"})
+local function applyStats()
+    local h = humanoid(player)
+    if not h then return end
+    local mem = remembered[h]
+    if not mem then
+        mem = {}
+        remembered[h] = mem
+    end
+    for key, value in pairs(wanted) do
+        local spec = statSpec[key]
+        if mem[key] == nil then
+            mem[key] = h[spec.prop]
+            if key == "jump" then mem.useJump = h.UseJumpPower end
+        end
+        if key == "jump" and not h.UseJumpPower then h.UseJumpPower = true end
+        if h[spec.prop] ~= value then h[spec.prop] = value end
+    end
+end
+local function setStat(key, arg, lo, hi, noun)
+    local n = readNumber(arg, lo, hi)
+    if not n then return nil, "Use "..noun.." with a number from "..lo.." to "..hi.."." end
+    wanted[key] = n
+    applyStats()
+    return statSpec[key].label.."  "..tostring(n)
+end
+local function resetStat(key)
+    wanted[key] = nil
+    local h = humanoid(player)
+    local mem = h and remembered[h]
+    if mem and mem[key] ~= nil then
+        h[statSpec[key].prop] = mem[key]
+        if key == "jump" and mem.useJump ~= nil then h.UseJumpPower = mem.useJump end
+        mem[key] = nil
+    end
+    return statSpec[key].label.." restored"
+end
+watch(Run.Heartbeat, function()
+    if next(wanted) then applyStats() end
+end)
+
+local function releaseMovement()
+    flight.on, carFlight.on = false, false
+    flight.release()
+    carFlight.release()
+    stopNoclip()
+    stopFreecam()
+    for key in pairs(statSpec) do resetStat(key) end
+end
+
+
+-- Additional command implementations. The existing UI uses their catalog entries.
+local extra = {}
+do
+    local GuiService = game:GetService("GuiService")
+    local env = type(getgenv) == "function" and getgenv() or _G
+    local auto = env.__CrashyAutoExecState
+    if type(auto) ~= "table" then
+        auto = {queued = false}
+        env.__CrashyAutoExecState = auto
+    end
+    local sourcePath = "Crashy_1_0_Beta.autoexec.luau"
+    local flagPath = "Crashy_1_0_Beta.autoexec.enabled"
+    local pauseOriginal
+    local pauseConnection
+    local walk, headSit, stare, hats, strike
+    local antiConnection
+    local antiParts = setmetatable({}, {__mode = "k"})
+    local animConnection
+    local animTracks = setmetatable({}, {__mode = "k"})
+    local clickConnection
+    local nextStrikeAt = 0
+    local floating
+    local swimming
+    local travel
+    local savedPosition
+    local cancelTweenTravel
+    local remoteLoading = {}
+
+    local function disconnect(connection)
+        if connection then connection:Disconnect() end
+    end
+
+    local function otherRoot(p)
+        local character = p and p.Character
+        return character and (character:FindFirstChild("HumanoidRootPart")
+            or character:FindFirstChild("Torso") or character:FindFirstChild("UpperTorso"))
+    end
+
+    local function pickTarget(arg)
+        if arg == "" then return nil, "Enter a player username." end
+        local p, err = resolvePlayer(arg)
+        if not p then return nil, err end
+        if p == player then return nil, "Choose another player." end
+        if not humanoid(p) or not otherRoot(p) then return nil, "That player's character is not ready." end
+        return p
+    end
+
+    local function physicsConflict()
+        if flight.on or carFlight.on or free.on then
+            return "Turn off fly, vehiclefly and freecam first."
+        end
+        if strike then return "Wait for the current fling to finish." end
+        if floating then return "Turn off float first with unfloat." end
+        if swimming then return "Turn off swim first with unswim." end
+        if travel then return "Stop tween travel first with untweengoto." end
+    end
+
+    local function feetDistance(h, root)
+        local distance = h.HipHeight + root.Size.Y / 2
+        if h.RigType == Enum.HumanoidRigType.R6 then
+            local leg = player.Character and player.Character:FindFirstChild("Left Leg")
+            distance += leg and leg.Size.Y or 2
+        end
+        return distance
+    end
+
+    function extra.unfloat()
+        local current = floating
+        floating = nil
+        if current then
+            disconnect(current.step)
+            disconnect(current.died)
+            disconnect(current.began)
+            disconnect(current.ended)
+            disconnect(current.focusLost)
+            current.platform:Destroy()
+        end
+        return "Float off"
+    end
+
+    function extra.float()
+        if floating then return "Float already on / unfloat to stop" end
+        local conflict = physicsConflict()
+        if conflict then return nil, conflict end
+        local h, root = humanoid(player), rootPart()
+        if not h or not root or root.Anchored then return nil, "Your character is not ready." end
+        extra.unwalkfling()
+        extra.unheadsit()
+        stopNoclip()
+        local platform = make("Part", player.Character, {
+            Name = "CrashyFloatPlatform", Size = Vector3.new(2, 0.2, 1.5),
+            Anchored = true, CanCollide = true, CanTouch = false, CanQuery = false,
+            Transparency = 1, CastShadow = false,
+            CFrame = root.CFrame * CFrame.new(0, -feetDistance(h, root) - 0.1, 0),
+        })
+        local current = {platform = platform, down = false, up = false, offset = -feetDistance(h, root) - 0.1}
+        floating = current
+        local velocity = root.AssemblyLinearVelocity
+        root.AssemblyLinearVelocity = Vector3.new(velocity.X, 0, velocity.Z)
+        current.died = h.Died:Connect(extra.unfloat)
+        current.began = Input.InputBegan:Connect(function(input, processed)
+            if processed or Input:GetFocusedTextBox() then return end
+            if input.KeyCode == Enum.KeyCode.Q then current.down = true end
+            if input.KeyCode == Enum.KeyCode.E then current.up = true end
+        end)
+        current.ended = Input.InputEnded:Connect(function(input)
+            if input.KeyCode == Enum.KeyCode.Q then current.down = false end
+            if input.KeyCode == Enum.KeyCode.E then current.up = false end
+        end)
+        current.focusLost = Input.WindowFocusReleased:Connect(function()
+            current.down, current.up = false, false
+        end)
+        current.step = Run.PreAnimation:Connect(function()
+            if floating ~= current then return end
+            if not alive or not root.Parent or not platform.Parent or h.Health <= 0 then
+                extra.unfloat()
+                return
+            end
+            local offset = current.offset
+            if not Input:GetFocusedTextBox() then
+                if current.down then offset -= 0.5 end
+                if current.up then offset += 1.5 end
+            end
+            platform.CFrame = root.CFrame * CFrame.new(0, offset, 0)
+        end)
+        return "Float on / Q down, E up / unfloat to stop"
+    end
+
+    function extra.togglefloat()
+        if floating then return extra.unfloat() end
+        return extra.float()
+    end
+
+    function extra.unswim()
+        local current = swimming
+        swimming = nil
+        if current then
+            disconnect(current.step)
+            disconnect(current.died)
+            workspace.Gravity = current.gravity
+            for state, enabled in pairs(current.states) do
+                pcall(function() current.humanoid:SetStateEnabled(state, enabled) end)
+            end
+            if current.humanoid.Parent and current.humanoid.Health > 0 then
+                current.humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+            end
+            if current.root.Parent then current.root.AssemblyLinearVelocity = Vector3.zero end
+        end
+        return "Swim off / gravity restored"
+    end
+
+    function extra.swim()
+        if swimming then return "Swim already on / unswim to stop" end
+        if strike then return nil, "Wait for the current fling to finish." end
+        local h, root = humanoid(player), rootPart()
+        if not h or not root or root.Anchored then return nil, "Your character is not ready." end
+        cancelTweenTravel()
+        extra.unfloat()
+        extra.unheadsit()
+        extra.unwalkfling()
+        stopFly()
+        stopVehicleFly()
+        stopFreecam()
+        local current = {gravity = workspace.Gravity, humanoid = h, root = root, states = {}}
+        swimming = current
+        local ok, err = pcall(function()
+            for _, state in ipairs(Enum.HumanoidStateType:GetEnumItems()) do
+                if state ~= Enum.HumanoidStateType.None then
+                    current.states[state] = h:GetStateEnabled(state)
+                    if state == Enum.HumanoidStateType.Swimming then
+                        h:SetStateEnabled(state, true)
+                    elseif state ~= Enum.HumanoidStateType.Dead then
+                        h:SetStateEnabled(state, false)
+                    end
+                end
+            end
+            workspace.Gravity = 0
+            h.Sit = false
+            h:ChangeState(Enum.HumanoidStateType.Swimming)
+            current.died = h.Died:Connect(extra.unswim)
+            current.step = Run.Heartbeat:Connect(function()
+                if swimming ~= current then return end
+                if not alive or not root.Parent or h.Health <= 0 then extra.unswim() return end
+                if h:GetState() ~= Enum.HumanoidStateType.Swimming then
+                    h:ChangeState(Enum.HumanoidStateType.Swimming)
+                end
+                local move = Input:GetFocusedTextBox() and Vector3.zero or h.MoveDirection
+                root.AssemblyLinearVelocity = (move + Vector3.new(0, climb(h, true), 0)) * h.WalkSpeed
+            end)
+        end)
+        if not ok then extra.unswim() return nil, "Could not start swim: " .. tostring(err) end
+        return "Swim on / Space or E up, Q down / unswim to stop"
+    end
+
+    cancelTweenTravel = function()
+        local current = travel
+        travel = nil
+        if not current then return end
+        disconnect(current.completed)
+        disconnect(current.died)
+        current.tween:Cancel()
+        current.hold:Destroy()
+        pcall(function()
+            current.humanoid.PlatformStand = current.platformStand
+            current.humanoid.AutoRotate = current.autoRotate
+        end)
+        if current.root.Parent then
+            current.root.AssemblyLinearVelocity = Vector3.zero
+            current.root.AssemblyAngularVelocity = Vector3.zero
+        end
+        noclip.travel = false
+        if not noclip.on and not noclip.walk then stopNoclip() end
+    end
+
+    function extra.untweengoto()
+        cancelTweenTravel()
+        return "Tween travel stopped"
+    end
+
+    local function teleportTo(destination)
+        if strike then return nil, "Wait for the current fling to finish." end
+        local h, root = humanoid(player), rootPart()
+        if not h or not root or root.Anchored then return nil, "Your character is not ready." end
+        cancelTweenTravel()
+        extra.unswim()
+        extra.unfloat()
+        extra.unheadsit()
+        extra.unwalkfling()
+        stopFly()
+        stopVehicleFly()
+        stopFreecam()
+        h.Sit = false
+        root.AssemblyLinearVelocity = Vector3.zero
+        root.AssemblyAngularVelocity = Vector3.zero
+        root.CFrame = destination
+        return true
+    end
+
+    local function tweenTo(destination, labelText)
+        local root = rootPart()
+        if not root then return nil, "Your character is not ready." end
+        local ok, err = teleportTo(root.CFrame)
+        if not ok then return nil, err end
+        local h = humanoid(player)
+        local distance = (destination.Position - root.Position).Magnitude
+        local duration = math.clamp(distance / 80, 0.15, 30)
+        local hold = make("BodyVelocity", root, {Name = "CrashyTweenHold", Velocity = Vector3.zero,
+            MaxForce = HUGE, P = 10000})
+        local tween = Tween:Create(root, TweenInfo.new(duration, Enum.EasingStyle.Linear), {CFrame = destination})
+        local current = {root = root, humanoid = h, tween = tween, hold = hold,
+            platformStand = h.PlatformStand, autoRotate = h.AutoRotate}
+        travel = current
+        h.PlatformStand, h.AutoRotate = true, false
+        noclip.travel = true
+        current.died = h.Died:Connect(cancelTweenTravel)
+        current.completed = tween.Completed:Connect(function()
+            if travel == current then cancelTweenTravel() end
+        end)
+        tween:Play()
+        return "Tweening to " .. labelText .. " / " .. string.format("%.1f", duration) .. "s"
+    end
+
+    function extra.savepos()
+        local root = rootPart()
+        if not root then return nil, "Your character is not ready." end
+        savedPosition = root.CFrame
+        return "Position saved"
+    end
+
+    function extra.returnsavepos()
+        if not savedPosition then return nil, "No saved position. Use savepos first." end
+        local ok, err = teleportTo(savedPosition)
+        if not ok then return nil, err end
+        return "Returned to saved position"
+    end
+
+    function extra.resetsavepos()
+        savedPosition = nil
+        return "Saved position cleared"
+    end
+
+    function extra.gotoPlayer(arg)
+        local targetPlayer, err = pickTarget(arg)
+        if not targetPlayer then return nil, err end
+        local destination = otherRoot(targetPlayer)
+        if not destination then return nil, "That player's character is not ready." end
+        local ok, moveError = teleportTo(destination.CFrame * CFrame.new(0, 0, 3))
+        if not ok then return nil, moveError end
+        return "Teleported to " .. targetPlayer.Name
+    end
+
+    function extra.tweengoto(arg)
+        local targetPlayer, err = pickTarget(arg)
+        if not targetPlayer then return nil, err end
+        local destination = otherRoot(targetPlayer)
+        if not destination then return nil, "That player's character is not ready." end
+        return tweenTo(destination.CFrame * CFrame.new(0, 0, 3), targetPlayer.Name)
+    end
+
+    local function findPartDestination(arg)
+        local name = arg
+        if (#name >= 2) and ((name:sub(1, 1) == '"' and name:sub(-1) == '"')
+            or (name:sub(1, 1) == "'" and name:sub(-1) == "'")) then
+            name = name:sub(2, -2)
+        end
+        if name == "" then return nil, "Use gotopart with the full part name." end
+        local h, root = humanoid(player), rootPart()
+        if not h or not root then return nil, "Your character is not ready." end
+        local closest, bestDistance
+        local query = name:lower()
+        -- Case-insensitive name equality needs a predicate after the class query.
+        for _, part in ipairs(workspace:QueryDescendants("BasePart")) do
+            if part.Name:lower() == query and not part:IsDescendantOf(player.Character) then
+                local distance = (part.Position - root.Position).Magnitude
+                if not bestDistance or distance < bestDistance then
+                    closest, bestDistance = part, distance
+                end
+            end
+        end
+        if not closest then return nil, "No loaded part named " .. name .. "." end
+        local cf, size = closest.CFrame, closest.Size
+        local top = (math.abs(cf.RightVector.Y) * size.X + math.abs(cf.UpVector.Y) * size.Y
+            + math.abs(cf.LookVector.Y) * size.Z) / 2
+        local position = closest.Position + Vector3.new(0, top + feetDistance(h, root) + 0.25, 0)
+        return CFrame.new(position) * root.CFrame.Rotation, closest.Name
+    end
+
+    function extra.gotopart(arg)
+        local destination, name = findPartDestination(arg)
+        if not destination then return nil, name end
+        local ok, err = teleportTo(destination)
+        if not ok then return nil, err end
+        return "Teleported to " .. name
+    end
+
+    function extra.tweengotopart(arg)
+        local destination, name = findPartDestination(arg)
+        if not destination then return nil, name end
+        return tweenTo(destination, name)
+    end
+
+    local function loadRemote(name, url, useAsync)
+        if remoteLoading[name] then return nil, name .. " is already loading." end
+        remoteLoading[name] = true
+        task.defer(function()
+            if not alive then remoteLoading[name] = nil return end
+            local ok, err = pcall(function()
+                local source = useAsync and game:HttpGetAsync(url) or game:HttpGet(url)
+                local execute, compileError = loadstring(source, "=" .. name)
+                if not execute then error(compileError, 0) end
+                if alive then execute() end
+            end)
+            remoteLoading[name] = nil
+            if not ok then
+                warn("Crashy / " .. name, err)
+                if alive then notice(tostring(err), true, 5, name .. " failed") end
+            end
+        end)
+        return "Loading " .. name
+    end
+
+    function extra.sspy()
+        return loadRemote("SimpleSpy", "https://raw.githubusercontent.com/78n/SimpleSpy/main/SimpleSpyBeta.lua", true)
+    end
+
+    function extra.cspy()
+        return loadRemote("Cobalt", "https://gitlab.com/upio/cobalt/-/releases/permalink/latest/downloads/Cobalt.luau", false)
+    end
+
+    function extra.antigameplaypaused()
+        if pauseConnection then return "Gameplay paused notification already disabled" end
+        local ok, previous = pcall(function() return GuiService:GetGameplayPausedNotificationEnabled() end)
+        if not ok then return nil, tostring(previous) end
+        local changed, err = pcall(function() GuiService:SetGameplayPausedNotificationEnabled(false) end)
+        if not changed then return nil, tostring(err) end
+        pauseOriginal = previous
+        pauseConnection = player:GetPropertyChangedSignal("GameplayPaused"):Connect(function()
+            pcall(function() GuiService:SetGameplayPausedNotificationEnabled(false) end)
+        end)
+        return "Gameplay paused notification disabled"
+    end
+
+    function extra.unantigameplaypaused()
+        disconnect(pauseConnection)
+        pauseConnection = nil
+        if pauseOriginal ~= nil then
+            pcall(function() GuiService:SetGameplayPausedNotificationEnabled(pauseOriginal) end)
+            pauseOriginal = nil
+        end
+        return "Gameplay paused notification restored"
+    end
+
+    function extra.autoexec()
+        local queue = queue_on_teleport or queueonteleport
+            or (type(syn) == "table" and syn.queue_on_teleport)
+        if type(queue) ~= "function" then return nil, "This executor has no queue_on_teleport." end
+        if type(writefile) ~= "function" or type(readfile) ~= "function" or type(isfile) ~= "function" then
+            return nil, "Autoexec needs executor writefile, readfile and isfile support."
+        end
+        if type(CRASHY_SOURCE) ~= "string" or CRASHY_SOURCE == "" then
+            return nil, "Run the complete Crashy file, including its source loader."
+        end
+        local ok, err = pcall(function()
+            writefile(sourcePath, CRASHY_SOURCE)
+            writefile(flagPath, "on")
+            if not auto.queued then
+                queue([==[
+local ok, err = pcall(function()
+    if not isfile("Crashy_1_0_Beta.autoexec.enabled")
+        or readfile("Crashy_1_0_Beta.autoexec.enabled") ~= "on" then return end
+    if not game:IsLoaded() then game.Loaded:Wait() end
+    local source = readfile("Crashy_1_0_Beta.autoexec.luau")
+    local execute, compileError = loadstring(source, "=Crashy")
+    assert(execute, compileError)
+    local env = type(getgenv) == "function" and getgenv() or _G
+    if type(env.__CrashyAutoExecState) == "table" then env.__CrashyAutoExecState.queued = false end
+    execute(source)
+end)
+if not ok then warn("Crashy autoexec / " .. tostring(err)) end
+]==])
+                auto.queued = true
+            end
+        end)
+        if not ok then
+            pcall(function() writefile(flagPath, "off") end)
+            return nil, "Could not enable autoexec: " .. tostring(err)
+        end
+        return "Autoexec on / Crashy will reload after teleport or rejoin"
+    end
+
+    function extra.unautoexec()
+        if type(writefile) ~= "function" then return nil, "This executor has no writefile." end
+        local ok, err = pcall(writefile, flagPath, "off")
+        if not ok then return nil, "Could not disable autoexec: " .. tostring(err) end
+        return "Autoexec off"
+    end
+
+    function extra.unwalkfling()
+        local current = walk
+        walk = nil
+        if current then
+            disconnect(current.died)
+            if current.velocity and current.root.Parent then
+                current.root.AssemblyLinearVelocity = current.velocity
+            end
+            noclip.walk = false
+            if not noclip.on then stopNoclip() end
+        end
+        return "Walk fling off"
+    end
+
+    function extra.walkfling()
+        local conflict = physicsConflict()
+        if conflict then return nil, conflict end
+        local h, root = humanoid(player), rootPart()
+        if not h or not root or root.Anchored then return nil, "Your character is not ready." end
+        extra.unwalkfling()
+        extra.unheadsit()
+        local current = {root = root}
+        walk = current
+        noclip.walk = true
+        current.died = h.Died:Connect(extra.unwalkfling)
+        task.spawn(function()
+            local ok, err = pcall(function()
+                local bump = 0.1
+                while alive and walk == current and root.Parent and h.Health > 0 do
+                    Run.Heartbeat:Wait()
+                    if walk ~= current or not root.Parent then break end
+                    current.velocity = root.AssemblyLinearVelocity
+                    root.AssemblyLinearVelocity = current.velocity * 10000 + Vector3.new(0, 10000, 0)
+                    Run.RenderStepped:Wait()
+                    if walk ~= current or not root.Parent then break end
+                    root.AssemblyLinearVelocity = current.velocity
+                    Run.Stepped:Wait()
+                    if walk ~= current or not root.Parent then break end
+                    root.AssemblyLinearVelocity = current.velocity + Vector3.new(0, bump, 0)
+                    current.velocity = nil
+                    bump = -bump
+                end
+            end)
+            if walk == current then extra.unwalkfling() end
+            if not ok then warn("Crashy walkfling / " .. tostring(err)) end
+        end)
+        return "Walk fling on"
+    end
+
+    function extra.unheadsit()
+        local current = headSit
+        headSit = nil
+        if current then
+            disconnect(current.step)
+            disconnect(current.jump)
+            if current.humanoid.Parent then current.humanoid.Sit = false end
+        end
+        return "Head sit off"
+    end
+
+    function extra.headsit(arg)
+        local targetPlayer, err = pickTarget(arg)
+        if not targetPlayer then return nil, err end
+        local conflict = physicsConflict()
+        if conflict then return nil, conflict end
+        local h, root = humanoid(player), rootPart()
+        if not h or not root or root.Anchored then return nil, "Your character is not ready." end
+        extra.unheadsit()
+        extra.unwalkfling()
+        local current = {humanoid = h}
+        headSit = current
+        h.Sit = true
+        current.jump = Input.JumpRequest:Connect(extra.unheadsit)
+        current.step = Run.Heartbeat:Connect(function()
+            local character = targetPlayer.Character
+            local head = character and character:FindFirstChild("Head")
+            if not targetPlayer.Parent or not head or not humanoid(targetPlayer)
+                or not root.Parent or h.Health <= 0 or not h.Sit then
+                extra.unheadsit()
+                return
+            end
+            root.AssemblyLinearVelocity = Vector3.zero
+            root.AssemblyAngularVelocity = Vector3.zero
+            root.CFrame = head.CFrame * CFrame.new(0, head.Size.Y / 2 + 1, 0.4)
+        end)
+        return "Sitting on " .. targetPlayer.Name .. " / jump to get off"
+    end
+
+    function extra.unstare()
+        local current = stare
+        stare = nil
+        if current then
+            disconnect(current.step)
+            if current.humanoid.Parent then current.humanoid.AutoRotate = current.autoRotate end
+        end
+        return "Stare off"
+    end
+
+    function extra.stare(arg)
+        local targetPlayer, err = pickTarget(arg)
+        if not targetPlayer then return nil, err end
+        local conflict = physicsConflict()
+        if conflict then return nil, conflict end
+        local h, root = humanoid(player), rootPart()
+        if not h or not root then return nil, "Your character is not ready." end
+        extra.unstare()
+        local current = {humanoid = h, autoRotate = h.AutoRotate}
+        stare = current
+        h.AutoRotate = false
+        current.step = Run.RenderStepped:Connect(function()
+            local destination = otherRoot(targetPlayer)
+            if not targetPlayer.Parent or not destination or not humanoid(targetPlayer)
+                or not root.Parent or h.Health <= 0 then
+                extra.unstare()
+                return
+            end
+            local position = root.Position
+            local face = Vector3.new(destination.Position.X, position.Y, destination.Position.Z)
+            if (face - position).Magnitude > 0.1 then root.CFrame = CFrame.lookAt(position, face) end
+        end)
+        return "Staring at " .. targetPlayer.Name
+    end
+
+    function extra.unantifling()
+        disconnect(antiConnection)
+        antiConnection = nil
+        for part, old in pairs(antiParts) do
+            if part.Parent then part.CanCollide = old end
+        end
+        table.clear(antiParts)
+        return "Anti fling off"
+    end
+
+    function extra.antifling()
+        if antiConnection then return "Anti fling already on" end
+        antiConnection = Run.Stepped:Connect(function()
+            for _, p in ipairs(Players:GetPlayers()) do
+                if p ~= player and p.Character then
+                    for _, part in ipairs(p.Character:QueryDescendants("BasePart")) do
+                        if part.CanCollide then
+                            if antiParts[part] == nil then antiParts[part] = true end
+                            part.CanCollide = false
+                        end
+                    end
+                end
+            end
+        end)
+        return "Anti fling on"
+    end
+
+    function extra.resetanimspeed()
+        disconnect(animConnection)
+        animConnection = nil
+        for track, speed in pairs(animTracks) do
+            pcall(function() track:AdjustSpeed(speed) end)
+        end
+        table.clear(animTracks)
+        return "Animation speed restored"
+    end
+
+    function extra.animspeed(arg)
+        if arg == "" then return extra.resetanimspeed() end
+        local speed = readNumber(arg, 0, 100)
+        if not speed then return nil, "Use animspeed with a number from 0 to 100, or blank to reset." end
+        disconnect(animConnection)
+        local function apply()
+            local h = humanoid(player)
+            local animator = h and h:FindFirstChildOfClass("Animator")
+            if not animator then return end
+            for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+                if animTracks[track] == nil then animTracks[track] = track.Speed end
+                track:AdjustSpeed(speed)
+            end
+        end
+        animConnection = Run.Stepped:Connect(apply)
+        apply()
+        return "Animation speed / " .. tostring(speed)
+    end
+
+    function extra.unspinhats()
+        local current = hats
+        hats = nil
+        if current then
+            disconnect(current.step)
+            for handle, old in pairs(current.parts) do
+                pcall(function()
+                    handle.CanCollide = old.collide
+                    handle.Massless = old.massless
+                    handle.AssemblyLinearVelocity = Vector3.zero
+                    handle.AssemblyAngularVelocity = Vector3.zero
+                    if old.parent.Parent then
+                        old.weld.C0, old.weld.C1 = old.c0, old.c1
+                        old.weld.Parent = old.parent
+                    else
+                        old.weld:Destroy()
+                    end
+                end)
+            end
+        end
+        return "Hats restored"
+    end
+
+    function extra.spinhats(arg)
+        local speed = arg == "" and 1 or readNumber(arg, -100, 100)
+        if not speed then return nil, "Use spinhats with a speed from -100 to 100, or blank for 1." end
+        local conflict = physicsConflict()
+        if conflict then return nil, conflict end
+        local h = humanoid(player)
+        local head = h and player.Character:FindFirstChild("Head")
+        if not head then return nil, "Your character is not ready." end
+        extra.unspinhats()
+        local current = {parts = {}, handles = {}}
+        for _, accessory in ipairs(h:GetAccessories()) do
+            local handle = accessory:FindFirstChild("Handle")
+            local weld = handle and handle:FindFirstChildOfClass("Weld")
+            if handle and handle:IsA("BasePart") and weld and not handle:FindFirstChildOfClass("WrapLayer") then
+                current.parts[handle] = {weld = weld, parent = weld.Parent,
+                    c0 = weld.C0, c1 = weld.C1, collide = handle.CanCollide, massless = handle.Massless}
+                weld.Parent = nil
+                handle.CanCollide, handle.Massless = false, true
+                table.insert(current.handles, handle)
+            end
+        end
+        if #current.handles == 0 then return nil, "No compatible hats found; layered clothing is excluded." end
+        hats = current
+        local angle = 0
+        current.step = Run.Heartbeat:Connect(function(delta)
+            if not head.Parent or h.Health <= 0 then extra.unspinhats() return end
+            angle = (angle + speed * 4 * delta) % (math.pi * 2)
+            for index, handle in ipairs(current.handles) do
+                if handle.Parent then
+                    local spot = angle + index / #current.handles * math.pi * 2
+                    local offset = Vector3.new(math.cos(spot) * 4, 0.5, math.sin(spot) * 4)
+                    handle.CFrame = CFrame.new(head.Position + offset) * CFrame.Angles(0, -spot, 0)
+                    handle.AssemblyLinearVelocity = Vector3.zero
+                    handle.AssemblyAngularVelocity = Vector3.zero
+                end
+            end
+        end)
+        return "Hats spinning / speed " .. tostring(speed)
+    end
+
+    local function finishStrike(current)
+        if strike ~= current then return end
+        strike = nil
+        for part, old in pairs(current.parts) do
+            pcall(function()
+                part.CustomPhysicalProperties = old.physical
+                part.CanCollide = old.collide
+            end)
+        end
+        if current.root.Parent then
+            current.root.AssemblyLinearVelocity = Vector3.zero
+            current.root.AssemblyAngularVelocity = Vector3.zero
+            if player.Character == current.character then
+                current.root.CFrame = current.location + Vector3.new(0, 2, 0)
+            end
+        end
+        if current.camera and current.camera.Parent then
+            pcall(function()
+                current.camera.CFrame = current.cameraCFrame
+                current.camera.CameraSubject = current.subject
+                current.camera.CameraType = current.cameraType
+            end)
+        end
+        if current.humanoid.Parent and current.humanoid.Health > 0 then
+            current.humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+        end
+    end
+
+    local function startStrike(targetPlayer)
+        local conflict = physicsConflict()
+        if conflict then return nil, conflict end
+        if os.clock() < nextStrikeAt then return nil, "Wait for the fling cooldown." end
+        if noclip.on or noclip.walk then return nil, "Turn off noclip and walkfling first." end
+        local h, root = humanoid(player), rootPart()
+        local destination = otherRoot(targetPlayer)
+        if not h or not root or root.Anchored then return nil, "Your character is not ready." end
+        if not destination or not humanoid(targetPlayer) then return nil, "That player's character is not ready." end
+        extra.unheadsit()
+        extra.unstare()
+        extra.unspinhats()
+        local camera = workspace.CurrentCamera
+        local current = {root = root, humanoid = h, character = player.Character,
+            location = root.CFrame, parts = {}, camera = camera,
+            cameraType = camera and camera.CameraType, subject = camera and camera.CameraSubject,
+            cameraCFrame = camera and camera.CFrame}
+        strike = current
+        nextStrikeAt = os.clock() + 0.5
+        task.spawn(function()
+            local ok, err = pcall(function()
+                if camera then camera.CameraType = Enum.CameraType.Scriptable end
+                for _, part in ipairs(current.character:QueryDescendants("BasePart")) do
+                    current.parts[part] = {physical = part.CustomPhysicalProperties, collide = part.CanCollide}
+                    part.CanCollide = false
+                    part.CustomPhysicalProperties = PhysicalProperties.new(100, 0, 0, 0, 0)
+                end
+                root.CanCollide = true
+                local deadline = os.clock() + 0.3
+                while alive and strike == current and os.clock() < deadline do
+                    Run.Heartbeat:Wait()
+                    if strike ~= current or not root.Parent or not destination.Parent
+                        or h.Health <= 0 or not humanoid(targetPlayer) then break end
+                    root.CFrame = destination.CFrame
+                    root.AssemblyAngularVelocity = Vector3.new(0, 150000, 0)
+                    root.AssemblyLinearVelocity = Vector3.new(30, 0, 30)
+                end
+            end)
+            finishStrike(current)
+            if not ok then warn("Crashy fling / " .. tostring(err)) end
+        end)
+        return "Flinging " .. targetPlayer.Name
+    end
+
+    function extra.targetfling(arg)
+        local targetPlayer, err = pickTarget(arg)
+        if not targetPlayer then return nil, err end
+        return startStrike(targetPlayer)
+    end
+
+    function extra.unclickfling()
+        disconnect(clickConnection)
+        clickConnection = nil
+        if strike then finishStrike(strike) end
+        return "Click fling off"
+    end
+
+    function extra.clickfling()
+        if clickConnection then return "Click fling already on" end
+        local mouse = player:GetMouse()
+        clickConnection = Input.InputBegan:Connect(function(input, processed)
+            if processed or Input:GetFocusedTextBox() or strike then return end
+            local kind = input.UserInputType
+            if kind ~= Enum.UserInputType.MouseButton1 and kind ~= Enum.UserInputType.Touch then return end
+            local hit
+            if kind == Enum.UserInputType.Touch then
+                local camera = workspace.CurrentCamera
+                if not camera then return end
+                local ray = camera:ScreenPointToRay(input.Position.X, input.Position.Y)
+                local params = RaycastParams.new()
+                params.FilterType = Enum.RaycastFilterType.Exclude
+                params.FilterDescendantsInstances = player.Character and {player.Character} or {}
+                local result = workspace:Raycast(ray.Origin, ray.Direction * 1000, params)
+                hit = result and result.Instance
+            else
+                hit = mouse.Target
+            end
+            while hit and hit ~= workspace do
+                if hit:IsA("Model") then
+                    local p = Players:GetPlayerFromCharacter(hit)
+                    if p and p ~= player then
+                        local _, err = startStrike(p)
+                        if err then notice(err, true) end
+                        return
+                    end
+                end
+                hit = hit.Parent
+            end
+        end)
+        return "Click fling on / click or tap a player"
+    end
+
+    function extra.cleanup()
+        cancelTweenTravel()
+        extra.unswim()
+        extra.unfloat()
+        extra.unclickfling()
+        extra.unwalkfling()
+        extra.unheadsit()
+        extra.unstare()
+        extra.unantifling()
+        extra.resetanimspeed()
+        extra.unspinhats()
+        extra.unantigameplaypaused()
+    end
+
+    watch(player.CharacterRemoving, function()
+        cancelTweenTravel()
+        extra.unswim()
+        extra.unfloat()
+        if strike then finishStrike(strike) end
+        extra.unwalkfling()
+        extra.unheadsit()
+        extra.unstare()
+        extra.unspinhats()
+    end)
+
+    beforeFlight = function()
+        cancelTweenTravel()
+        extra.unswim()
+        extra.unfloat()
+        extra.unheadsit()
+        extra.unwalkfling()
+        if strike then finishStrike(strike) end
+        stopFreecam()
+    end
+
+    function extra.togglevfly()
+        if carFlight.on then return stopVehicleFly() end
+        return startVehicleFly("")
+    end
+
+    function extra.flyspeed(arg)
+        local multiplier = arg == "" and 1 or readNumber(arg, 0.1, 100)
+        if not multiplier then return nil, "Use flyspeed with a multiplier from 0.1 to 100." end
+        flight.speed = multiplier * 50
+        return "Fly speed multiplier / " .. tostring(multiplier)
+    end
+
+    function extra.vflyspeed(arg)
+        local multiplier = arg == "" and 1 or readNumber(arg, 0.1, 100)
+        if not multiplier then return nil, "Use vflyspeed with a multiplier from 0.1 to 100." end
+        carFlight.speed = multiplier * 50
+        return "Vehicle fly speed multiplier / " .. tostring(multiplier)
+    end
+
+    function extra.resumeAutoexec()
+        if type(isfile) ~= "function" or type(readfile) ~= "function" then return end
+        local ok, enabled = pcall(function() return isfile(flagPath) and readfile(flagPath) == "on" end)
+        if ok and enabled then
+            local _, err = extra.autoexec()
+            if err then notice(err, true, 5, "Autoexec") end
+        end
+    end
+end
+
+
+local groups={"All","Movement","Camera","Lighting","Server"}
+local TAB_W=89
+local activeGroup="All"
+local refresh
+local function closeAll()
+    local box=Input:GetFocusedTextBox()
+    if box and box:IsDescendantOf(screen) then box:ReleaseFocus(false) end
+    bar.Visible, toast.Visible=false,false
+    panelMotion.close()
+end
+local function openIndex()
+    closeAll()
+    activeGroup="All"
+    search.Text=""
+    refresh()
+    layout()
+    panelMotion.open()
+end
+
+local catalog={
+    {name="spectate",alias="view",kind="Camera",icon="eye",arg="player",hint="Username",help="Leave blank to cycle players.",
+        run=function(arg) if free.on then stopFreecam() end return view(arg) end},
+    {name="unspectate",alias="unview",kind="Camera",icon="back",help="Return to your camera.",run=stopView},
+    {name="freecam",kind="Camera",icon="cam",arg="speed",hint="Speed",help="Detach the camera. Shift boosts.",run=startFreecam},
+    {name="unfreecam",kind="Camera",icon="back",help="Return to your camera.",run=stopFreecam},
+    {name="fov",kind="Camera",icon="zoom",arg="1-120",hint="1 to 120",need=true,help="Set field of view in degrees.",run=setFov},
+    {name="resetfov",kind="Camera",icon="back",help="Restore the previous field of view.",run=resetFov},
+    {name="fullbright",kind="Lighting",icon="sun",help="Brighten the scene and disable shadows.",run=fullbright},
+    {name="unfullbright",kind="Lighting",icon="moon",help="Restore the original lighting.",run=restoreLight},
+    {name="fly",kind="Movement",icon="fly",arg="speed",hint="Speed",help="WASD to move, E up, Q down.",run=startFly},
+    {name="unfly",kind="Movement",icon="back",help="Stop flying.",run=stopFly},
+    {name="vehiclefly",alias="vfly",kind="Movement",icon="car",arg="multiplier",hint="0.1 to 100",help="Camera-relative vehicle flight; 1 = 50 studs/s.",run=startVehicleFly},
+    {name="unvehiclefly",alias="unvfly",kind="Movement",icon="back",help="Stop flying the vehicle.",run=stopVehicleFly},
+    {name="noclip",kind="Movement",icon="ghost",help="Walk through walls.",run=startNoclip},
+    {name="clip",kind="Movement",icon="back",help="Turn collisions back on.",run=stopNoclip},
+    {name="speed",alias="ws",kind="Movement",icon="speed",arg="speed",hint="Speed",need=true,help="Set walk speed.",
+        run=function(arg) return setStat("speed",arg,0,1000,"speed") end},
+    {name="resetspeed",alias="rs",kind="Movement",icon="back",help="Restore the original walk speed.",
+        run=function() return resetStat("speed") end},
+    {name="jumppower",alias="jp",kind="Movement",icon="jump",arg="power",hint="Power",need=true,help="Set jump power.",
+        run=function(arg) return setStat("jump",arg,0,1000,"jumppower") end},
+    {name="resetjumppower",alias="rjp",kind="Movement",icon="back",help="Restore the original jump power.",
+        run=function() return resetStat("jump") end},
+    {name="hipheight",alias="hh",kind="Movement",icon="height",arg="studs",hint="Studs",need=true,help="Set hip height in studs.",
+        run=function(arg) return setStat("hip",arg,-50,500,"hipheight") end},
+    {name="resethipheight",alias="rhh",kind="Movement",icon="back",help="Restore the original hip height.",
+        run=function() return resetStat("hip") end},
+    {name="rejoin",alias="rj",kind="Server",icon="reload",help="Request this server again.",run=rejoin},
+    {name="serverhop",alias="shop",kind="Server",icon="hop",arg="server ID",hint="Server ID",help="Leave blank for matchmaking.",run=hop},
+    {name="antigameplaypaused",kind="Server",icon="ghost",help="Hide the gameplay paused notification.",run=extra.antigameplaypaused},
+    {name="goto",kind="Movement",icon="hop",arg="player",hint="Username",need=true,help="Teleport beside a named player.",run=extra.gotoPlayer},
+    {name="gotopart",kind="Movement",icon="hop",arg="part name",hint="Full part name",need=true,help="Teleport above the nearest matching part.",run=extra.gotopart},
+    {name="float",alias="platform",kind="Movement",icon="height",help="Float on a moving pad. Q down, E up.",run=extra.float},
+    {name="unfloat",alias="nofloat",kind="Movement",icon="back",help="Remove the floating platform.",run=extra.unfloat},
+    {name="togglefloat",kind="Movement",icon="height",help="Toggle the floating platform.",run=extra.togglefloat},
+    {name="swim",kind="Movement",icon="fly",help="Swim in air. Space or E up, Q down.",run=extra.swim},
+    {name="unswim",alias="noswim",kind="Movement",icon="back",help="Stop air swimming and restore gravity.",run=extra.unswim},
+    {name="savepos",kind="Movement",icon="list",help="Save your current position and facing.",run=extra.savepos},
+    {name="returnsavepos",kind="Movement",icon="back",help="Teleport to your saved position.",run=extra.returnsavepos},
+    {name="resetsavepos",kind="Movement",icon="back",help="Clear your saved position.",run=extra.resetsavepos},
+    {name="tweengoto",kind="Movement",icon="hop",arg="player",hint="Username",need=true,help="Tween to a player's current position.",run=extra.tweengoto},
+    {name="tweengotopart",kind="Movement",icon="hop",arg="part name",hint="Full part name",need=true,help="Tween above the nearest matching part.",run=extra.tweengotopart},
+    {name="untweengoto",kind="Movement",icon="back",help="Cancel the current tween trip.",run=extra.untweengoto},
+    {name="togglevfly",kind="Movement",icon="car",help="Toggle vehicle flight.",run=extra.togglevfly},
+    {name="flyspeed",alias="flysp",kind="Movement",icon="speed",arg="multiplier",hint="0.1 to 100",help="Set fly speed; 1 means 50 studs/s.",run=extra.flyspeed},
+    {name="vflyspeed",alias="vflysp",kind="Movement",icon="speed",arg="multiplier",hint="0.1 to 100",help="Set vehicle fly speed multiplier.",run=extra.vflyspeed},
+    {name="sspy",kind="Server",icon="list",help="Load SimpleSpy from the supplied URL.",run=extra.sspy},
+    {name="cspy",kind="Server",icon="list",help="Load Cobalt from the supplied URL.",run=extra.cspy},
+    {name="unantigameplaypaused",kind="Server",icon="back",help="Restore paused notifications.",run=extra.unantigameplaypaused},
+    {name="autoexec",kind="Server",icon="reload",help="Reload Crashy after teleports and rejoins.",run=extra.autoexec},
+    {name="unautoexec",kind="Server",icon="back",help="Disable Crashy's queued reload.",run=extra.unautoexec},
+    {name="walkfling",kind="Movement",icon="speed",help="Fling on contact while walking.",run=extra.walkfling},
+    {name="unwalkfling",kind="Movement",icon="back",help="Stop walk fling.",run=extra.unwalkfling},
+    {name="headsit",kind="Movement",icon="height",arg="player",hint="Username",need=true,help="Sit on a player's head; jump to leave.",run=extra.headsit},
+    {name="unheadsit",kind="Movement",icon="back",help="Get off the player's head.",run=extra.unheadsit},
+    {name="stare",alias="stareat",kind="Movement",icon="eye",arg="player",hint="Username",need=true,help="Keep facing a player.",run=extra.stare},
+    {name="unstare",alias="unstareat",kind="Movement",icon="back",help="Stop facing the player.",run=extra.unstare},
+    {name="antifling",kind="Movement",icon="ghost",help="Disable other players' collisions locally.",run=extra.antifling},
+    {name="unantifling",kind="Movement",icon="back",help="Restore other players' collisions.",run=extra.unantifling},
+    {name="animspeed",kind="Movement",icon="speed",arg="number",hint="0 to 100",help="Change animation speed; blank resets.",run=extra.animspeed},
+    {name="resetanimspeed",kind="Movement",icon="back",help="Restore animation track speeds.",run=extra.resetanimspeed},
+    {name="spinhats",alias="hatspin",kind="Movement",icon="reload",arg="speed",hint="Speed",help="Orbit your hats; default speed is 1.",run=extra.spinhats},
+    {name="unspinhats",alias="unhatspin",kind="Movement",icon="back",help="Restore your hats and their welds.",run=extra.unspinhats},
+    {name="targetfling",kind="Movement",icon="fly",arg="player",hint="Username",need=true,help="Fling one named player, then return.",run=extra.targetfling},
+    {name="clickfling",kind="Movement",icon="fly",help="Click or tap players to fling them.",run=extra.clickfling},
+    {name="unclickfling",kind="Movement",icon="back",help="Stop click fling and the active strike.",run=extra.unclickfling},
+    {name="cmds",kind="Menu",icon="list",help="Show all commands.",run=openIndex},
+}
+local lookup,commands={},{}
+for _,cmd in ipairs(catalog) do
+    for _,key in ipairs({cmd.name,cmd.alias}) do
+        lookup[key]=cmd
+        table.insert(commands,key)
+    end
+end
+
+local history,historyAt,draft={},1,""
+local function parse(text)
+    local raw=trim(text):gsub("^;%s*","")
+    local name,arg=raw:match("^(%S+)%s*(.*)$")
+    return (name or ""):lower(),trim(arg or ""),raw
+end
+
+local function runCommand(line,fromPanel)
+    local name,arg,raw=parse(line)
+    local cmd=lookup[name]
+    if name=="" then closeAll() return end
+    local function fail(msg,heading)
+        notice(msg,true,4,heading)
+        if fromPanel then return end
+        ghost.Text=""
+        task.defer(function()
+            if alive and bar.Visible and not Input:GetFocusedTextBox() then
+                entry:CaptureFocus()
+                entry.CursorPosition=#entry.Text+1
+            end
+        end)
+    end
+    if not cmd then
+        local text=name:match("^[%w_%-]+$") and #name<=24 and ("Unknown command  /  "..name) or "Unknown command"
+        fail("Open cmds to see available commands.",text)
+        return
+    end
+    if not cmd.arg and arg~="" then fail(name.." takes no arguments.") return end
+    local ok,message,err=pcall(cmd.run,arg)
+    if not ok then
+        warn("Crashy / "..name,message)
+        fail("Could not run "..name..". Check the game output.")
+        return
+    end
+    if err then fail(err) return end
+    if history[#history]~=raw then
+        table.insert(history,raw)
+        if #history>32 then table.remove(history,1) end
+    end
+    if name=="cmds" then return end
+    if not fromPanel then closeAll() end
+    if message then notice(message,false,nil,cmd.kind.."  /  "..name) end
+end
+
+local openBar
+local rows,tabs={},{}
+local function commandName(parent,name,x,color,fill)
+    local width=math.ceil(game:GetService("TextService"):GetTextSize(
+        name,19,bold,Vector2.new(1000,30)).X)+5
+    local key=make("TextButton",parent,{
+        Name=name,Text=name,Position=px(x,2),Size=px(width,25),BackgroundTransparency=1,
+        AutoButtonColor=false,Font=bold,TextSize=19,TextColor3=color,TextXAlignment=Enum.TextXAlignment.Left,
+    })
+    key.Activated:Connect(function() openBar(fill(name)) end)
+    key.MouseEnter:Connect(function() key.TextColor3=colors.ice end)
+    key.MouseLeave:Connect(function() key.TextColor3=color end)
+    return x+width
+end
+
+local tints={Camera=colors.ice,Lighting=rgb(255,211,143),Server=colors.mint,Menu=rgb(198,174,255),Movement=rgb(190,230,120)}
+local function addRow(cmd)
+    local name=cmd.name
+    local line=frame(list,name,px(0,0),px(440,50))
+    glyph(line,cmd.icon,tints[cmd.kind])
+    local arg
+    if cmd.arg then
+        local well=frame(line,"Argument",px(253,9),px(113,32),colors.inset,7)
+        local prompt=cmd.hint or (cmd.arg=="player" and "Username" or cmd.arg=="1-120" and "1 to 120" or "Server ID")
+        arg=field(well,"Value",prompt,px(10,0),px(93,32),16)
+        local rim=edge(well,colors.line)
+        arg.Focused:Connect(function() rim.Color=colors.ice end)
+        arg.FocusLost:Connect(function() rim.Color=colors.line end)
+    end
+    local function fill(key)
+        return key..(arg and " "..trim(arg.Text) or "")
+    end
+    local x=commandName(line,name,38,colors.ink,fill)
+    if cmd.alias then
+        label(line,"/",px(x+2,2),px(10,25),bold,16,colors.soft)
+        commandName(line,cmd.alias,x+15,colors.soft,fill)
+    end
+    label(line,cmd.help,px(38,24),px(arg and 211 or 331,21),bold,15,colors.soft)
+    if name~="cmds" then frame(line,"Line",px(38,49),px(400,1),colors.inset) end
+    local run=button(line,"Run",px(377,9),px(61,32),tints[cmd.kind])
+    run.TextSize=16
+    local function activate()
+        if cmd.need and trim(arg.Text)=="" then arg:CaptureFocus() end
+        runCommand(fill(name),true)
+    end
+    run.Activated:Connect(activate)
+    if arg then
+        arg.FocusLost:Connect(function(enter)
+            if enter and panel.Visible then activate() end
+        end)
+    end
+    table.insert(rows,{line=line,cmd=cmd,activate=activate})
+end
+for _,cmd in ipairs(catalog) do addRow(cmd) end
+
+local indicator=frame(panel,"Selected",px(20,163),px(TAB_W-8,2),colors.ice,1)
+for i,title in ipairs(groups) do
+    local tab=button(panel,title,px(17+(i-1)*TAB_W,128),px(TAB_W,35),colors.soft)
+    tab.BackgroundTransparency=1
+    tab.TextSize=16
+    tabs[i]=tab
+    tab.Activated:Connect(function()
+        activeGroup=title
+        search.Text=""
+        refresh()
+    end)
+end
+
+refresh=function()
+    local name,_,raw=parse(search.Text)
+    local query=lookup[name] and name or raw:lower()
+    local n,hits=0,0
+    local byName=false
+    for _,key in ipairs(commands) do
+        if key:find(query,1,true) then byName=true break end
+    end
+    for i,tab in ipairs(tabs) do
+        local selected=tab.Text==activeGroup
+        tab.TextColor3=selected and colors.ice or colors.soft
+        if selected then glide(indicator,.17,{Position=px(20+(i-1)*TAB_W,163)}) end
+    end
+    for _,row in ipairs(rows) do
+        local cmd=row.cmd
+        local primary=cmd.name:find(query,1,true)~=nil
+        local alternate=cmd.alias and cmd.alias:find(query,1,true)~=nil
+        local match=primary or alternate or (not byName and cmd.help:lower():find(query,1,true)~=nil)
+        row.line.Visible=match and (activeGroup=="All" or cmd.kind==activeGroup)
+        if row.line.Visible then
+            row.line.Position=px(0,n*50)
+            hits+=(cmd.alias and (not byName or (alternate and primary))) and 2 or 1
+            n+=1
+        end
+    end
+    empty.Visible=n==0
+    countLabel.Text=tostring(hits).." / "..#commands
+    list.CanvasSize,list.CanvasPosition=px(0,50*n),Vector2.zero
+end
+refresh()
+search:GetPropertyChangedSignal("Text"):Connect(function()
+    if search.Text~="" then activeGroup="All" end
+    refresh()
+end)
+search.FocusLost:Connect(function(enter)
+    if not enter or not panel.Visible then return end
+    local name=parse(search.Text)
+    if name=="" then return end
+    runCommand(search.Text,true)
+end)
+indexButton.Activated:Connect(openIndex)
+closeIndex.Activated:Connect(closeAll)
+
+local function complete(text)
+    local name,arg,raw=parse(text)
+    if name=="" then return "","" end
+    local key=lookup[name] and name
+    if not key and arg=="" then
+        for _,candidate in ipairs(commands) do
+            if candidate:sub(1,#name)==name then key=candidate break end
+        end
+    end
+    if not key then return "",text end
+    local cmd=lookup[key]
+    local token=raw:match("^%S+")
+    local stem=token..key:sub(#name+1)
+    local result=stem..(cmd.arg and " " or "")
+    local tip=result..(cmd.arg=="1-120" and "<1-120>" or cmd.arg and "["..cmd.arg.."]" or "")
+    if arg~="" then
+        if cmd.arg=="player" then
+            local p=resolvePlayer(arg,target)
+            local prefix=arg:gsub("^@","")
+            if p and p.Name:lower():sub(1,#prefix)==prefix:lower() then
+                local expanded=raw..p.Name:sub(#prefix+1)
+                return expanded,expanded
+            elseif p then
+                return "",stem.." "..p.Name
+            end
+        end
+        return "",text
+    end
+    return tip,result
+end
+
+entry:GetPropertyChangedSignal("Text"):Connect(function()
+    local text=entry.Text:gsub("\t","")
+    local tip=complete(text)
+    if #tip>30 or #tip<=#text or tip:sub(1,#text)~=text then tip="" end
+    ghost.Text=tip
+end)
+entry.FocusLost:Connect(function(enter)
+    if enter and bar.Visible then runCommand(entry.Text,false) end
+end)
+
+
+openBar = function(prefill)
+    closeAll()
+    entry.Text = prefill or ""
+    historyAt, draft = #history+1,entry.Text
+    bar.Visible, bar.Position = true,dim(.5,0,.73,7)
+    layout()
+    glide(bar,.15,{Position=scale(.5,.73)})
+    task.defer(function()
+        Run.Heartbeat:Wait()
+        if alive and bar.Visible and not Input:GetFocusedTextBox() then
+            entry:CaptureFocus()
+            entry.CursorPosition = #entry.Text+1
+        end
+    end)
+end
+local function replaceInput(s)
+    entry.Text = s
+    task.defer(function()
+        if alive and entry:IsFocused() then
+            entry.SelectionStart = -1
+            entry.CursorPosition = #entry.Text+1
+        end
+    end)
+end
+watch(Input.InputBegan,function(input,processed)
+    local key = input.KeyCode
+    local focus = Input:GetFocusedTextBox()
+    if focus and not focus:IsDescendantOf(screen) then return end
+    if key==Enum.KeyCode.Escape and (bar.Visible or panel.Visible) then
+        closeAll()
+    elseif key==Enum.KeyCode.Semicolon and not focus and not processed then
+        openBar()
+    elseif focus==entry and bar.Visible then
+        if key==Enum.KeyCode.Tab then
+            local _,completed = complete(entry.Text:gsub("\t",""))
+            task.defer(function()
+                Run.Heartbeat:Wait()
+                if alive and bar.Visible and entry:IsFocused() then replaceInput(completed) end
+            end)
+        elseif key==Enum.KeyCode.Up or key==Enum.KeyCode.Down then
+            if historyAt==#history+1 then draft = entry.Text end
+            historyAt = math.clamp(historyAt+(key==Enum.KeyCode.Up and -1 or 1),1,#history+1)
+            replaceInput(history[historyAt] or draft)
+        end
+    elseif (bar.Visible or panel.Visible) and
+        (input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch) then
+        local box = bar.Visible and bar or panel
+        local at, size = box.AbsolutePosition, box.AbsoluteSize
+        local x,y = input.Position.X-at.X, input.Position.Y-at.Y
+        if x<0 or y<0 or x>size.X or y>size.Y then closeAll() end
+    end
+end)
+watch(Run.RenderStepped,function(dt)
+    if bar.Visible then snow(dt) end
+end)
+
+local function cleanup()
+    if not alive then return end
+    alive = false
+    panelMotion.cleanup()
+    for _,c in ipairs(connections) do c:Disconnect() end
+    table.clear(connections)
+    pending=nil
+    stopView()
+    resetFov()
+    restoreLight()
+    extra.cleanup()
+    releaseMovement()
+end
+dispose.OnInvoke = cleanup
+screen.Destroying:Connect(cleanup)
+screen.Parent = playerGui
+layout()
+
+extra.resumeAutoexec()
+]========]
+local run, compileError = loadstring(source, "=Crashy")
+assert(run, compileError)
+run(source)
